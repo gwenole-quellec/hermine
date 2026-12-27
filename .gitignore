@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[codz]
+*.so
+
+# Packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Tests and coverage
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+
+# Static analysis
+.ruff_cache/
+.mypy_cache/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.envrc
+.pypirc
+
+# Logs
+*.log
+
+# Editors
+.idea/
+.vscode/
+*~

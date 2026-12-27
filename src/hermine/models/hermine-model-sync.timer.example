@@ -1,0 +1,11 @@
+# Example only: adapt the synchronization schedule to the deployment.
+[Unit]
+Description=Schedule HERMINE model synchronization
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=hermine-model-sync.service
+
+[Install]
+WantedBy=timers.target

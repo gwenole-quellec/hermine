@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hermine"
+version = "0.1.0"
+description = "Remote orchestration of reproducible scientific and data-processing experiments"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{name = "Gwenolé Quellec"}]
+dependencies = []
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+keywords = ["workflow", "orchestration", "webdav", "remote-execution", "reproducibility"]
+
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering",
+    "Topic :: System :: Distributed Computing",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.scripts]
+hermine-configure = "hermine.configure:main"
+hermine-orchestrator = "hermine.orchestrator.__main__:main"
+hermine-models = "hermine.models.__main__:main"
+hermine-diagnostics = "hermine.diagnostics.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/gwenole-quellec/hermine"
+Repository = "https://github.com/gwenole-quellec/hermine"
+Issues = "https://github.com/gwenole-quellec/hermine/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"hermine.orchestrator" = ["README.md", "*.service.example"]
+"hermine.models" = ["README.md", "*.service.example", "*.timer.example"]

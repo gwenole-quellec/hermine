@@ -1,0 +1,10 @@
+# Example for a pip installation: adapt the venv and package paths.
+# Enable the timer, not this oneshot service.
+[Unit]
+Description=HERMINE model synchronization
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.venvs/hermine/lib/python3.11/site-packages/hermine
+ExecStart=%h/.venvs/hermine/bin/python -u -m hermine.models --config %h/.config/hermine/webdav.json --environment %h/.config/hermine/environment.json --remote-root models --state-dir %h/.local/state/hermine-model-sync
+UMask=0077
