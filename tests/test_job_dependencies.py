@@ -1,14 +1,21 @@
 """Job dependency testing."""
 
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from hermine.orchestrator.runtime.dependencies import (
     DependencyError,
     project_dependencies,
     environment_identity,
     environment_id,
+    ensure_environment,
 )
+
+from hermine.orchestrator.runtime.identity import PythonRuntimeError
 
 
 def project(dependencies, requires_python='>=3.10'):
@@ -146,6 +153,50 @@ class TestEnvironmentIdentity(unittest.TestCase):
             self.identifier(project(['numpy'], '>=3.10')),
             self.identifier(project(['numpy'], '>=3.12')),
         )
+
+
+class TestManagedEnvironment(unittest.TestCase):
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.state = Path(temporary.name).resolve()
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        self.content = project([])
+
+    def test_provision_and_reuse_without_reinstalling(self):
+        # A real venv with no external dependencies: no network or data needed.
+        first = ensure_environment(self.state, self.content)
+        root = Path(first['python']).parent.parent
+        self.assertEqual(root, self.state / 'environments' /
+                         environment_id(environment_identity(self.content)))
+        self.assertEqual(json.loads((root / 'runtime.json').read_text()), first)
+        files = [root / name for name in ('runtime.json', 'identity.json',
+                                          'requirements.resolved.txt', 'pyvenv.cfg')]
+        before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
+
+        # A new job with the same dependencies must not provision again.
+        with patch('hermine.orchestrator.runtime.dependencies.run_provisioning') as run:
+            second = ensure_environment(self.state, self.content)
+            run.assert_not_called()
+
+        self.assertEqual(second, first)
+        self.assertEqual([(p.read_bytes(), p.stat().st_mtime_ns) for p in files], before)
+
+    def test_reuse_rejects_changed_venv_isolation(self):
+        record = ensure_environment(self.state, self.content)
+        root = Path(record['python']).parent.parent
+        config = root / 'pyvenv.cfg'
+        text = config.read_text()
+        self.assertIn('include-system-site-packages = false', text)
+        config.write_text(text.replace('include-system-site-packages = false',
+                                       'include-system-site-packages = true'))
+        with patch('hermine.orchestrator.runtime.dependencies.run_provisioning') as run:
+            with self.assertRaises(PythonRuntimeError):
+                ensure_environment(self.state, self.content)
+            run.assert_not_called()
+        self.assertEqual(json.loads((root / 'runtime.json').read_text()), record)
 
 
 if __name__ == '__main__':

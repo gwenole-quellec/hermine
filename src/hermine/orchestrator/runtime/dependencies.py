@@ -257,8 +257,7 @@ def ensure_environment(state, content):
                 # Never modify a completed environment.
                 record = load_runtime(marker)
 
-                if (record.get('python') != str(python)
-                        or record.get('isolated') is not True):
+                if record.get('python') != str(python):
                     raise ProvisioningError(
                         'Unexpected managed Python runtime'
                     )
