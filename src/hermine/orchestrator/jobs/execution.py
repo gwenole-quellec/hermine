@@ -9,6 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
+from hermine.orchestrator.campaigns.reporting import markdown_text
 from hermine.orchestrator.campaigns.supervisor import CAMPAIGN_FIELDS, acquire, busy
 from hermine.orchestrator.jobs.control import PROCESS_TOKEN, stop_processes
 from hermine.orchestrator.runtime.dependencies import (
@@ -33,6 +34,7 @@ from hermine.orchestrator.runtime.repositories import (
 from hermine.orchestrator.paths import CONTROLLER
 from hermine.orchestrator.resources import DISK_CHECK_INTERVAL_S, disk_violation
 from hermine.common.state import StateError, TaskLockedError, read_json, task_lock, utc_now, write_json_atomic
+from hermine.common.validation import valid_public_label
 
 
 MAX_SUPERVISOR_RESTARTS = 3
@@ -138,11 +140,15 @@ def approved_campaigns(snapshot, row, versions, checkout, commit, protected, res
 
         if set(raw) - CAMPAIGN_FIELDS:
             raise ExecutionError('Invalid campaign configuration fields')
+        if not valid_public_label(raw.get('name')):
+            raise ExecutionError('Invalid public campaign name: expected 1–128 printable characters')
         if not isinstance(raw.get('tasks'), list) or not raw['tasks']:
             raise ExecutionError('Campaign requires a nonempty task list')
         for task in raw['tasks']:
             if not isinstance(task, dict):
                 raise ExecutionError('Invalid task')
+            if not valid_public_label(task.get('label')):
+                raise ExecutionError('Invalid public task label: expected 1–128 printable characters')
             command = command_key(task.get('command'))
             validate_module(command[3], versions, checkout, commit)
             args = tuple(expand_argument(value, defaults) for value in command[4:])
@@ -319,7 +325,7 @@ def job_progress(root, state):
             tasks = []
             for task in raw['tasks']:
                 label = task['label']
-                if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}', label):
+                if not valid_public_label(label):
                     raise ValueError
                 status = task['status']
                 if status not in ('pending', 'running', 'waiting_lock', 'retry_wait', 'success',
@@ -354,7 +360,7 @@ def progress_markdown(report):
              f"Commit: {report['git_commit']}", '',
              '| Campaign | Status | Successful / planned units |', '| --- | --- | --- |']
     for row in report['campaigns']:
-        lines.append(f"| {row['name']} | {row['status']} | {row['successful_units']} / {row['planned_units']} |")
+        lines.append(f"| {markdown_text(row['name'])} | {row['status']} | {row['successful_units']} / {row['planned_units']} |")
     return ('\n'.join(lines)+'\n').encode()
 
 

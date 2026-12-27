@@ -162,7 +162,7 @@ For example, with the approved application alias `example`, use the following tw
 
 - Set `repository` to an explicitly approved local alias, and `git_ref` to a tag or full commit SHA reachable from its approved origin, not a branch name or URL.
 - List campaign files in execution order (up to 32 distinct files, 1 MiB per JSON file); all campaigns use the same pinned revision.
-- Invoke tracked Python modules using `python` or `python3`, optionally `-u`, then `-m`. Keep task IDs and labels unique, use distinct task output directories and supply application-specific input arguments.
+- Invoke tracked Python modules using `python` or `python3`, optionally `-u`, then `-m`. Keep task IDs and labels unique within each campaign, use distinct task output directories and supply application-specific input arguments. Campaign names and task labels may contain 1–128 printable Unicode characters on a single line; they must not be blank or contain confidential information.
 - The supervisor adds `--reuse`. Do not include `--plan` or `--overwrite` in a submitted command. `max_retries` excludes the initial attempt and can be overridden per task.
 - Command arguments support substitution of the local environment variables, plus `${JOB_ID}` and `${RESULTS_FILE}`, without shell evaluation. The resolved local variable mapping is frozen for each job and its retries.
 

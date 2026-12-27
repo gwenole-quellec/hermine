@@ -7,7 +7,7 @@ are included. This module never changes scientific task states.
 import csv
 import io
 import math
-import re
+import string
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,6 +16,7 @@ from .schema import (
     PROGRESS_TIMESTAMPS as TIMESTAMPS, PROGRESS_STATES as STATES
 )
 from hermine.common.state import StateError, read_json, write_json_atomic, write_text_atomic
+from hermine.common.validation import valid_public_label
 
 
 REPORT_VERSION = 1
@@ -61,8 +62,8 @@ def _number(value):
 def _label(value):
     """Labels are explicitly chosen for publication, not derived from paths."""
 
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}", value):
-        raise ValueError("Use a public task label of 1–64 letters, digits, spaces, dots, underscores or hyphens")
+    if not valid_public_label(value):
+        raise ValueError("Use a nonblank public task label of 1–128 printable characters")
 
     return value
 
@@ -233,6 +234,14 @@ def _display(value):
     return "—" if value is None else str(value)
 
 
+_MARKDOWN_ESCAPES = str.maketrans({c: "\\" + c for c in string.punctuation})
+
+
+def markdown_text(value):
+    """Render a single-line public label as literal Markdown text."""
+    return value.translate(_MARKDOWN_ESCAPES)
+
+
 def render_markdown(report):
     """Render the sanitized report for human readers."""
 
@@ -254,7 +263,7 @@ def render_markdown(report):
         counts = f"{_display(row['successful_units'])} / {_display(row['total_units'])}"
 
         lines.append(
-            f"| {row['label']} | {row['status']} | {counts} | {_percent(row['progress_fraction'])} | "
+            f"| {markdown_text(row['label'])} | {row['status']} | {counts} | {_percent(row['progress_fraction'])} | "
             f"{_display(row['reused_units'])} | {_display(row['failed_units'])} | "
             f"{_duration(row['elapsed_s'])} | {_duration(row['estimated_remaining_s'])} |"
         )
@@ -268,7 +277,7 @@ def render_markdown(report):
     for row in report["tasks"]:
 
         lines.append(
-            f"| {row['label']} | {_display(row['last_heartbeat_at'])} | "
+            f"| {markdown_text(row['label'])} | {_display(row['last_heartbeat_at'])} | "
             f"{_display(row['last_progress_at'])} | {_duration(row['heartbeat_age_s'])} |"
         )
 
@@ -281,6 +290,15 @@ def render_markdown(report):
     ])
 
     return "\n".join(lines)
+
+
+def _csv_label(label):
+    """Keep local CSV labels inert when opened in spreadsheet software."""
+    # Also escape a literal leading apostrophe to avoid collisions between
+    # a protected formula-like label and an already apostrophe-prefixed label.
+    if label.startswith("'") or label.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")):
+        return "'" + label
+    return label
 
 
 def _history(path, report):
@@ -303,10 +321,11 @@ def _history(path, report):
 
     for task in report["tasks"]:
 
-        key = (report["generated_at"], task["label"])
+        label = _csv_label(task["label"])
+        key = (report["generated_at"], label)
 
         if key not in seen:
-            rows.append({**task, "generated_at": report["generated_at"]})
+            rows.append({**task, "generated_at": report["generated_at"], "label": label})
             seen.add(key)
 
     stream = io.StringIO(newline="")

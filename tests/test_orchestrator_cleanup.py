@@ -1,5 +1,6 @@
 """Regression tests for shared helpers and the separation of job/task retries."""
 
+import csv
 import hashlib
 import json
 import os
@@ -12,8 +13,10 @@ from unittest.mock import patch
 
 from hermine.common.state import sync_directory, write_json_atomic
 from hermine.common.validation import valid_git_ref, valid_id, valid_public_label
+from hermine.orchestrator.campaigns.reporting import collect_progress, generate_report, render_markdown
+from hermine.orchestrator.jobs.execution import ExecutionError, approved_campaigns
 from hermine.orchestrator.jobs.inbox import manifest, private_directory, snapshot
-from hermine.orchestrator.jobs.queue import ACTIVE, JobQueue, QueueError
+from hermine.orchestrator.jobs.queue import ACTIVE, JobQueue, QueueError, read_snapshot
 from hermine.orchestrator.runtime.dependencies import environment_id, environment_identity
 from hermine.orchestrator.runtime.repositories import GitVersions, UnapprovedRef
 from test_orchestrator_layout import FIXTURE
@@ -24,12 +27,73 @@ class CleanupTests(unittest.TestCase):
     def test_shared_identifier_and_label_rules(self):
         for value in ('a', 'A_0-9', 'a' * 64):
             self.assertTrue(valid_id(value))
-            self.assertTrue(valid_public_label(value))
-        for value in (None, '', '.a', 'a' * 65, 'a/b', 'é'):
+        for value in (None, '', '.a', 'a' * 65, 'a/b', 'é', 'Task 1.2'):
             self.assertFalse(valid_id(value))
-            self.assertFalse(valid_public_label(value))
-        self.assertTrue(valid_public_label('Task 1.2'))
-        self.assertFalse(valid_id('Task 1.2'))
+        for value in (
+            'ByteTrack on one video (YOLO11m)', 'Analyse acoustique : énergie',
+            'é' * 128, 'a/b', '.a', 'Étape 1\u202f: traitement', '任务', '🦊',
+            '<tag> | **text**', '=1+1',
+        ):
+            with self.subTest(value=value):
+                self.assertTrue(valid_public_label(value))
+        for value in (
+            None, 1, '', '   ', '\u00a0', 'a' * 129, 'a\nb', 'a\rb', 'a\tb',
+            'a\x00b', 'a\x1bb', 'a\x7fb', 'a\u2028b', 'a\u2029b',
+            'a\u202eb', 'a\ud800b',
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(valid_public_label(value))
+
+    def test_public_label_reporting(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            label = 'Étape (m) | **texte** <img> [lien](https://example.com)'
+            report = collect_progress({label: root / 'task'})
+            self.assertEqual(report['tasks'][0]['label'], label)
+            md = render_markdown(report)
+            escaped = r'Étape \(m\) \| \*\*texte\*\* \<img\> \[lien\]\(https\:\/\/example\.com\)'
+            self.assertEqual(md.count(escaped), 2)
+            self.assertNotIn('<img>', md)
+            self.assertNotIn('[lien](https://example.com)', md)
+
+    def test_history_csv_formula_like_labels(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            labels = ('=1+1', '  +1', '-1', '@value', "'=1+1", 'Analyse, étape 1')
+            report = collect_progress({label: root / str(i) for i, label in enumerate(labels)})
+            generate_report(report, root / 'reports')
+            generate_report(report, root / 'reports')
+            with (root / 'reports/history.csv').open(encoding='utf-8', newline='') as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([row['label'] for row in rows],
+                             ["'=1+1", "'  +1", "'-1", "'@value", "''=1+1", 'Analyse, étape 1'])
+            saved = json.loads((root / 'reports/progress.json').read_text())
+            self.assertEqual([row['label'] for row in saved['tasks']], list(labels))
+
+    def test_invalid_public_labels_rejected_before_provisioning(self):
+        old = os.umask(0o077)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                spool = Path(d) / 'inbox'
+                private_directory(spool)
+                for i, (name, label, error) in enumerate((
+                    ('Invalid\nname', 'Task', 'campaign name'),
+                    ('Campaign', 'Invalid\nlabel', 'task label'),
+                    ('Campaign', 'x' * 129, 'task label'),
+                )):
+                    job = f'job_{i}'
+                    snapshot(spool, job, {
+                        'job.json': b'{"repository":"application","git_ref":"tag","campaigns":["campaign.json"]}',
+                        'campaign.json': json.dumps({
+                            'name': name, 'tasks': [{'id': 'task', 'label': label}],
+                        }).encode(),
+                    })
+                    path = spool / job
+                    row = read_snapshot(path)
+                    with self.assertRaisesRegex(ExecutionError, error):
+                        approved_campaigns(path, row, None, None, None, (), Path(d) / 'results.json')
+        finally:
+            os.umask(old)
 
     def test_reference_syntax_and_repository_policy_are_distinct(self):
         for ref in ('orchestrator-v4.0', 'release/v4', 'a' * 40):

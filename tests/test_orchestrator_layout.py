@@ -126,9 +126,13 @@ class LayoutTests(unittest.TestCase):
         try:
             for path in (state, spool, queue_dir):
                 private_directory(path)
+            config = self.config(output)
+            config["name"] = "Campagne d’essai (m) | <test>"
+            label = "ByteTrack on one video (YOLO11m) – étape 1 | *test*"
+            config["tasks"][0]["label"] = label
             snapshot(spool, "fixture", {
                 "job.json": json.dumps({"repository": "application", "git_ref": commit, "campaigns": ["campaign.json"]}).encode(),
-                "campaign.json": json.dumps(self.config(output)).encode(),
+                "campaign.json": json.dumps(config).encode(),
             })
             q = JobQueue(queue_dir)
             q.admit(spool)
@@ -140,6 +144,18 @@ class LayoutTests(unittest.TestCase):
                               "--check-interval-s", "0.02", "--report-interval-s", "0.1"])
             self.assertEqual(JobQueue(queue_dir).rows["fixture"]["status"], "success")
             self.assertEqual((output / "sample/result.txt").read_text(), "success")
+            run = state / "runs/fixture"
+            reports = run / "campaign-001/run/reports"
+            local = read_json(reports / "progress.json")
+            self.assertEqual(local["campaign"]["name"], config["name"])
+            self.assertEqual(local["campaign"]["tasks"][0]["label"], label)
+            self.assertEqual(local["tasks"][0]["label"], label)
+            md = (reports / "progress.md").read_text(encoding="utf-8")
+            self.assertIn(r"Campagne d’essai \(m\) \| \<test\>", md)
+            self.assertEqual(md.count(r"ByteTrack on one video \(YOLO11m\) – étape 1 \| \*test\*"), 3)
+            published = read_json(run / "progress.json")
+            self.assertEqual(published["campaigns"][0]["tasks"][0]["label"], label)
+            self.assertEqual(published["progress_fraction"], 1.0)
         finally:
             os.umask(old)
 

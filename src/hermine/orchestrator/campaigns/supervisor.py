@@ -20,7 +20,7 @@ from hermine.orchestrator.runtime.repositories import VersionError, overlaps, so
 from hermine.orchestrator.runtime.identity import runtime_environment, verify_runtime
 from hermine.orchestrator.campaigns.reporting import (
     collect_progress, generate_report,
-    render_markdown
+    markdown_text, render_markdown
 )
 from hermine.orchestrator.paths import CONTROLLER
 from hermine.common.signatures import canonical_json, code_signature
@@ -57,7 +57,7 @@ def log(message):
 def public_label(value):
 
     if not valid_public_label(value):
-        raise CampaignError("Public labels must contain 1–64 safe ASCII characters")
+        raise CampaignError("Public labels must contain 1–128 printable characters and must not be blank")
 
     return value
 
@@ -558,7 +558,7 @@ class Campaign:
                 generate_report(report, self.reports)
                 lines = [
                     "# HERMINE — Campaign supervision", "",
-                    f"Campaign: {self.config['name']}",
+                    f"Campaign: {markdown_text(self.config['name'])}",
                     f"Status: {self.state['status']}",
                     f"Observed successful units: {successful} / {total} ({100 * successful / total:.1f}%)", "",
                     "| Task | Scheduling status | Successful / planned | Attempts | Failed attempts | Last exit |",
@@ -569,7 +569,7 @@ class Campaign:
 
                     exit_code = row["last_exit_code"] if row["last_exit_code"] is not None else "—"
                     lines.append(
-                        f"| {row['label']} | {row['status']} | {row['observed_successful_units']} / {row['planned_units']} | "
+                        f"| {markdown_text(row['label'])} | {row['status']} | {row['observed_successful_units']} / {row['planned_units']} | "
                         f"{row['attempts']} | {row['failed_attempts']} | {exit_code} |"
                     )
 

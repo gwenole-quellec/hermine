@@ -178,7 +178,7 @@ The controller communicates with applications through the following command and 
 | `--reuse` | Reuse valid outputs and retry incomplete units |
 | `--overwrite` | Recompute (manual execution only) |
 
-Task IDs and labels must be unique safe ASCII names up to 64 characters. Use distinct absolute output paths outside control directories. Obsolete campaign publication settings are not supported. The controller reads the version-1 JSON plan, task manifest and progress snapshot; it independently checks code hashes and exposes only allowlisted aggregate progress fields. Reuse and scientific unit states belong to the method, not the controller.
+Task IDs must be unique within a campaign and contain 1–64 ASCII letters, digits, underscores or hyphens, starting with an alphanumeric character. Campaign names and task labels must be nonblank, single-line printable Unicode text of 1–128 characters; task labels must be unique within a campaign. Public names and labels must not contain confidential information. Use distinct absolute output paths outside control directories. Obsolete campaign publication settings are not supported. The controller reads the version-1 JSON plan, task manifest and progress snapshot; it independently checks code hashes and exposes only allowlisted aggregate progress fields. Reuse and scientific unit states belong to the method, not the controller.
 
 Each job selects one repository and one tag or full commit SHA for all its campaigns. The controller checks that the module is tracked at that revision. All jobs use the installed controller's campaign engine and execute from the pinned checkout root; for a `src/` layout, its pinned source directory is added to the Python search path. The plan must sign the selected module entry point.
 
