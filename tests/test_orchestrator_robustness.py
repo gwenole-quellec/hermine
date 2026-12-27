@@ -210,7 +210,6 @@ class RemovalRobustnessTests(unittest.TestCase):
         service.admission_needed = threading.Event()
         service.removal_lock = guard
         service.removal = JobRemoval(f.state, f.removal.environment, [])
-        service.publish_diagnostics = Mock()
         inbox.list_jobs.return_value = ['old']
         with patch('hermine.orchestrator.service.JobInbox', return_value=inbox), \
                 patch('hermine.orchestrator.jobs.removal.publish_files') as publish, \

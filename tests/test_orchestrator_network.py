@@ -277,7 +277,6 @@ class NetworkTests(unittest.TestCase):
         service.admission_needed = threading.Event()
         service.removal_lock = threading.Lock()
         service.removal = Mock()
-        service.publish_diagnostics = Mock()
         with patch('hermine.orchestrator.service.JobInbox', return_value=self.dav):
             service.scan_once()
             self.assertIn('job', service.remote_jobs)

@@ -45,12 +45,54 @@ class ConfigureTests(unittest.TestCase):
     def test_intervals_and_removed_options(self):
         with contextlib.redirect_stderr(io.StringIO()):
             for options in (['--ubuntu'], ['--rhel'], ['--model-sync'], ['--enable-linger'], ['--poll-interval-s', 'nan'],
-                            ['--report-interval-s', '0']):
+                            ['--report-interval-s', '0'], ['--diagnostics-interval-s', '-1'],
+                            ['--diagnostics-interval-s', 'nan'], ['--diagnostics-interval-s', 'inf'],
+                            ['--model-interval-s', '0'],
+                            ['--model-interval-s', '-1'], ['--model-interval-s', 'nan'],
+                            ['--model-interval-s', '1.5']):
                 with self.assertRaises(SystemExit):
                     self.args(*options)
         self.assertEqual(self.args().report_interval_s, 900)
+        self.assertEqual(self.args().diagnostics_interval_s, 3600)
+        self.assertEqual(self.args().model_interval_s, 3600)
         self.assertTrue(self.args().enable_linger)
         self.assertFalse(self.args('--no-linger').enable_linger)
+
+    def test_diagnostics_interval_passed_to_service(self):
+        args = self.args('--poll-interval-s', '600', '--report-interval-s', '120',
+                         '--diagnostics-interval-s', '300')
+        unit = installer.render_units(args)[installer.ORCHESTRATOR]
+        self.assertIn('"--poll-interval-s" "600.0"', unit)
+        self.assertIn('"--report-interval-s" "120.0"', unit)
+        self.assertIn('"--diagnostics-interval-s" "300.0"', unit)
+
+    def test_model_timer_intervals(self):
+        default = installer.render_units(self.args('--with-models'))[installer.MODEL_TIMER]
+        template = installer.ROOT / 'models' / (installer.MODEL_TIMER + '.example')
+        self.assertEqual(default, template.read_text())
+        self.assertIn('OnCalendar=hourly', default)
+        self.assertIn('Persistent=true', default)
+        for interval in (120, 450):
+            with self.subTest(interval=interval):
+                args = self.args('--with-models', '--model-interval-s', str(interval))
+                self.assertEqual(args.model_interval_s, interval)
+                timer = installer.render_units(args)[installer.MODEL_TIMER]
+                self.assertIn(f'OnActiveSec={interval}s\n', timer)
+                self.assertIn(f'OnUnitInactiveSec={interval}s\n', timer)
+                self.assertIn('AccuracySec=1s\n', timer)
+                self.assertNotIn('OnCalendar=', timer)
+                self.assertNotIn('Persistent=', timer)
+                self.assertIn('Unit=' + installer.MODEL_SERVICE, timer)
+        self.assertNotIn(installer.MODEL_TIMER, installer.render_units(self.args('--model-interval-s', '120')))
+
+    def test_install_custom_model_timer(self):
+        args = self.args('--with-models', '--model-interval-s', '120', '--start')
+        with patch.object(installer, 'invoke', return_value=0), \
+                patch.object(installer, 'require_inactive'):
+            self.assertEqual(installer.configure(args), 0)
+            timer_path = self.unit_dir / installer.MODEL_TIMER
+            self.assertEqual(timer_path.read_text(), installer.render_units(args)[installer.MODEL_TIMER])
+            self.assertIn('OnUnitInactiveSec=120s', timer_path.read_text())
 
     def test_dry_run_is_read_only(self):
         out = io.StringIO()

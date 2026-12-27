@@ -14,6 +14,7 @@ Run the installed controller with `python -m hermine.orchestrator`. The table li
 | `--state-dir` | `~/.local/state/hermine` | Persistent controller state, outside the installed package. |
 | `--poll-interval-s` | 3600 | Inbox scan interval, including while idle. |
 | `--report-interval-s` | 60 | Changed job status, progress and result publication interval. |
+| `--diagnostics-interval-s` | 3600 | Independent server diagnostics publication interval, including while idle. |
 | `--check-interval-s` | 5 | Local executor supervision interval. |
 | `--retry-interval-s` | 60 | Delay before retrying executor preparation or startup. |
 | `--timeout-s` | 20 | WebDAV request timeout. |
@@ -24,7 +25,7 @@ Run the installed controller with `python -m hermine.orchestrator`. The table li
 
 All time intervals must be positive and finite. The disk usage limit must be strictly between 0 and 100 percent, and the minimum available space must be nonnegative and finite. For current options, run `python -m hermine.orchestrator --help`. Internal process entry points are not public commands.
 
-The installer exposes the main configuration and communication intervals directly. Configure other orchestrator options in the installed unit's `ExecStart` (see below). Do not use very short network intervals without the server operator's approval. Manual cancellation is still limited to one check every 15 minutes for the running job; diagnostics are limited to one eligible inbox scan per hour.
+The installer exposes the main configuration and communication intervals directly. Configure other orchestrator options in the installed unit's `ExecStart` (see below). Do not use very short network intervals without the server operator's approval. Manual cancellation is still limited to one check every 15 minutes for the running job; diagnostics use an independent hourly schedule by default.
 
 ## Manual installation
 
@@ -131,7 +132,7 @@ The controller's ordinary inbox scan also handles removal requests. The publicat
 
 ### Diagnostics cadence
 
-Server diagnostics are collected within the existing inbox worker, not by an additional network polling cycle. Shorter inbox intervals do not increase diagnostic publication beyond once per hour; longer inbox intervals also delay diagnostics. Failed listings, measurements and publications are not retried until a later eligible inbox scan. Check the measurement timestamp for freshness.
+Server diagnostics are collected in an independent worker, without listing the WebDAV inbox. The first collection starts when the orchestrator starts; subsequent collections follow `--diagnostics-interval-s` (3600 seconds by default), skipping missed deadlines if a collection or publication runs long. Failed measurements and publications are retried only at the next scheduled cycle. Check the measurement timestamp for freshness.
 
 Directory sizes are measured with `du -x` without crossing filesystem boundaries; nested model and artifact directories can overlap, so their sizes should not be added. The CPU sample and directory scans neither hold executor/queue locks nor run in the five-second safety loop. Disk protection and diagnostics share `statvfs` accounting.
 

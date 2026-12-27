@@ -38,6 +38,7 @@ def main():
     parser.add_argument('--config', type=Path, default=Path.home()/'.config/hermine/webdav.json')
     parser.add_argument('--environment', type=Path)
     for name, default in [('poll-interval-s', 3600.), ('report-interval-s', 60.),
+                          ('diagnostics-interval-s', 3600.),
                           ('check-interval-s', 5.), ('retry-interval-s', 60.),
                           ('timeout-s', 20.), ('git-timeout-s', 120.)]:
         parser.add_argument('--'+name, type=float, default=default)
@@ -50,7 +51,7 @@ def main():
     if not valid_disk_limits(args.disk_max_used_percent, args.disk_min_free_gib):
         parser.error('Invalid disk protection limits')
     if not valid_limit(args.max_results_bytes) or not all(math.isfinite(x) and x > 0 for x in
-            (args.poll_interval_s, args.report_interval_s, args.check_interval_s,
+            (args.poll_interval_s, args.report_interval_s, args.diagnostics_interval_s, args.check_interval_s,
              args.retry_interval_s, args.timeout_s, args.git_timeout_s)):
         parser.error('Invalid interval or result size limit')
     for name in ('config', 'environment', 'repositories'):

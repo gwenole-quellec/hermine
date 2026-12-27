@@ -25,9 +25,6 @@ from hermine.orchestrator.resources import DISK_CHECK_INTERVAL_S
 from hermine.orchestrator.runtime.repositories import RepositoryRegistry
 
 
-DIAGNOSTICS_INTERVAL_S = 3600.
-
-
 class Service:
     def __init__(self, args):
         self.args = args
@@ -41,7 +38,6 @@ class Service:
             for label, key in (('Artifacts', 'ARTIFACTS_DIR'), ('Models', 'MODELS_DIR'))
             if environment.get(key)
         }
-        self.next_diagnostics = 0.
         self.root = args.state_dir.expanduser().resolve()
         private_directory(self.root)
         self.spool, self.queue, self.versions, self.runs, self.lock = (
@@ -63,12 +59,9 @@ class Service:
         self.disk_paths = None
 
     def scan_once(self):
-        started = time.monotonic()
-        listed = False
         try:
             inbox = JobInbox(self.config, self.args.timeout_s)
             job_ids = inbox.list_jobs()
-            listed = True
             # Keep the last successful listing on a network failure. A new
             # generation means a directory has appeared or been restored.
             previous = self.remote_jobs
@@ -96,22 +89,10 @@ class Service:
             # Even a partially successful scan can have committed snapshots.
             self.admission_needed.set()
 
-        # Use the existing inbox cycle, even when there are no jobs.
-        # Do not attempt another network operation after a failed listing.
-        if listed:
-            self.publish_diagnostics(started)
-
-    def publish_diagnostics(self, scan_started):
-        """One fresh aggregate snapshot per hourly inbox cycle."""
+    def publish_diagnostics(self):
+        """Collect and publish a fresh snapshot without reading the remote inbox."""
         if self.stop.is_set():
             return
-        # A shorter inbox polling interval must not increase diagnostic
-        # traffic. At the normal hourly (or longer) cadence, publish once
-        # per cycle without losing a cycle to small scheduling jitter.
-        if (self.args.poll_interval_s < DIAGNOSTICS_INTERVAL_S
-                and scan_started < self.next_diagnostics):
-            return
-        self.next_diagnostics = scan_started + DIAGNOSTICS_INTERVAL_S
         try:
             report = collect_snapshot(self.diagnostic_directories)
             data = (json.dumps(report, indent=4, ensure_ascii=False,
@@ -121,7 +102,7 @@ class Service:
                               **self.config, timeout_s=self.args.timeout_s)
                 print('Diagnostics published', flush=True)
         except Exception as error:
-            # Optional monitoring must not terminate the inbox worker.
+            # Optional monitoring must not terminate the diagnostics worker.
             # Do not print exception messages containing local paths.
             print(f'Diagnostics unavailable ({type(error).__name__})', flush=True)
 
@@ -144,6 +125,9 @@ class Service:
 
     def inbox_loop(self):
         self.periodic_loop(self.scan_once, self.args.poll_interval_s)
+
+    def diagnostics_loop(self):
+        self.periodic_loop(self.publish_diagnostics, self.args.diagnostics_interval_s)
 
     def admit(self):
         if not self.admission_needed.is_set():
@@ -337,7 +321,7 @@ class Service:
         with task_lock(self.lock):
             self.admit()  # Resume local jobs even if WebDAV is offline.
             threads = [threading.Thread(target=target, daemon=True) for target in
-                       (self.inbox_loop, self.publication_loop)]
+                       (self.inbox_loop, self.publication_loop, self.diagnostics_loop)]
             for thread in threads:
                 thread.start()
             child, previous_job, retry_at = None, None, 0.

@@ -1,6 +1,6 @@
 # Model synchronization reference
 
-The model synchronization tool downloads missing model files from a WebDAV folder into a local model directory, independently of the orchestrator. It requires only the Python standard library. The [main README](../../../README.md#install-the-services) describes the optional installation through `hermine-configure --with-models`; the model service and timer are not installed by default.
+The model synchronization tool downloads missing model files from a WebDAV folder into a local model directory, independently of the orchestrator. It requires only the Python standard library. The [main README](../../../README.md#install-the-services) describes the optional installation through `hermine-configure --with-models`; the model service and timer are not installed by default. The installer accepts `--model-interval-s` (whole seconds; default: 3600). The default calendar timer is hourly; custom intervals use a monotonic timer and wait the configured delay after each synchronization finishes.
 
 ## Command-line options
 

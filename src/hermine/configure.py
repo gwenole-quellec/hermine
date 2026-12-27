@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent
 ORCHESTRATOR = 'hermine-orchestrator.service'
 MODEL_SERVICE = 'hermine-model-sync.service'
 MODEL_TIMER = 'hermine-model-sync.timer'
+DEFAULT_MODEL_INTERVAL_S = 3600
 
 
 def positive(value):
@@ -47,9 +48,14 @@ def parse_args(argv=None):
     parser.add_argument('--state-dir', type=Path, default=home / '.local/state/hermine')
     parser.add_argument('--poll-interval-s', type=positive, default=3600.)
     parser.add_argument('--report-interval-s', type=positive, default=900.)
+    parser.add_argument('--diagnostics-interval-s', type=positive, default=3600.,
+                        help='Server diagnostics publication interval in seconds (default: 3600)')
     parser.add_argument('--with-models', action='store_true',
                         help='Install the optional model synchronization service and timer (off by default)')
     parser.add_argument('--remote-model-root', default='models', help='WebDAV model folder')
+    parser.add_argument('--model-interval-s', type=int, default=DEFAULT_MODEL_INTERVAL_S,
+                        help='Model synchronization interval in seconds (default: 3600, hourly calendar timer; '
+                             'custom intervals are measured after completion of each synchronization)')
     parser.add_argument('--model-sync-state-dir', type=Path, default=home / '.local/state/hermine-model-sync')
     parser.add_argument('--no-linger', dest='enable_linger', action='store_false',
                         help='Do not enable lingering (enabled by default; existing setting is left unchanged)')
@@ -58,6 +64,8 @@ def parse_args(argv=None):
     parser.add_argument('--start', action='store_true', help='Start enabled units immediately')
     parser.add_argument('--dry-run', action='store_true', help='Preview units without writing files or calling systemd')
     args = parser.parse_args(argv)
+    if args.model_interval_s <= 0:
+        parser.error('--model-interval-s must be a positive integer')
     for key in ('environment', 'repositories'):
         default = config_dir / (key + '.json')
         if getattr(args, key) is None and (default.exists() or default.is_symlink()):
@@ -100,12 +108,27 @@ def render_service(template, argv):
     return '\n'.join(lines) + '\n'
 
 
+def render_model_timer(interval):
+    template = (ROOT / 'models' / (MODEL_TIMER + '.example')).read_text(encoding='utf-8')
+    if interval == DEFAULT_MODEL_INTERVAL_S:
+        return template
+    # Custom schedules wait for the service to finish before starting a new interval.
+    # Persistent= is meaningful only for calendar timers.
+    schedule = 'OnCalendar=hourly\nPersistent=true\n'
+    if schedule not in template:
+        raise ValueError('Incomplete model timer template')
+    return template.replace(schedule, f'OnActiveSec={interval}s\n'
+                                      f'OnUnitInactiveSec={interval}s\n'
+                                      'AccuracySec=1s\n', 1)
+
+
 def render_units(args):
     # Do NOT resolve sys.executable: a venv's executable can be a symlink.
     python = absolute(sys.executable)
     cmd = [python, '-u', '-m', 'hermine.orchestrator', '--state-dir', args.state_dir,
            '--config', args.config, '--poll-interval-s', str(args.poll_interval_s),
-           '--report-interval-s', str(args.report_interval_s)]
+           '--report-interval-s', str(args.report_interval_s),
+           '--diagnostics-interval-s', str(args.diagnostics_interval_s)]
     for name in ('environment', 'repositories'):
         path = getattr(args, name)
         if path is not None:
@@ -115,7 +138,7 @@ def render_units(args):
         sync = [python, '-u', '-m', 'hermine.models', '--config', args.config, '--environment', args.environment,
                 '--remote-root', args.remote_model_root, '--state-dir', args.model_sync_state_dir]
         units[MODEL_SERVICE] = render_service(ROOT / 'models' / (MODEL_SERVICE + '.example'), sync)
-        units[MODEL_TIMER] = (ROOT / 'models' / (MODEL_TIMER + '.example')).read_text(encoding='utf-8')
+        units[MODEL_TIMER] = render_model_timer(args.model_interval_s)
     return units
 
 

@@ -1,5 +1,7 @@
 # HERMINE
 
+> HTTPS-Enabled Remote Management of Isolated, Non-interactive Experiments.
+
 ```text
       ___            _..-----.._
    _-'   `-._____.-'            `-.
@@ -30,7 +32,7 @@ Install Git and Python 3.11 or later on a Linux machine with systemd. The contro
 ```bash
 python3 -m venv ~/.venvs/hermine
 source ~/.venvs/hermine/bin/activate
-python -m pip install .
+pip install hermine
 mkdir -p -m 700 ~/.config/hermine
 mkdir -p ~/hermine-work/artifacts ~/hermine-work/models
 ```
@@ -111,7 +113,8 @@ On hosts where access to the systemd user manager or enabling lingering fails, a
 | `--dry-run` | Preview generated units and commands without changing the machine. |
 | `--replace` | Replace different existing unit files, only when affected units are inactive. |
 | `--config`, `--environment`, `--repositories`, `--state-dir` | Override the local configuration files and persistent state directory. |
-| `--poll-interval-s`, `--report-interval-s` | Set inbox and publication intervals (installer defaults: 3600 and 900 seconds). |
+| `--poll-interval-s`, `--report-interval-s`, `--diagnostics-interval-s` | Set inbox, job report and independent diagnostics publication intervals (installer defaults: 3600, 900 and 3600 seconds). |
+| `--model-interval-s` | Set model synchronization interval in whole seconds (default: 3600, hourly calendar timer; custom values wait this long after each synchronization finishes). |
 | `--remote-model-root`, `--model-sync-state-dir` | Override the model folder on WebDAV and the separate synchronization state directory when `--with-models` is used. |
 
 The installer discovers the optional environment and registry files when present, uses the installed package and current interpreter, and reuses identical unit files. The orchestrator creates the default state directory `~/.local/state/hermine` automatically. It does not stop or restart running jobs. Omitting `--with-models` leaves an already installed model timer untouched; disable it explicitly if it is no longer wanted. See `hermine-configure --help` for the available options. The same installer is available as `python -m hermine.configure`. The console commands `hermine-orchestrator`, `hermine-models` and `hermine-diagnostics` are equivalent to their respective `python -m hermine.<module>` commands.
@@ -222,7 +225,7 @@ On completion, the detailed local job metadata and eligible artifacts are delete
 
 ### Server diagnostics and disk protection
 
-The WebDAV jobs folder itself contains `diagnostics.json`, with server uptime, CPU, RAM, swap, NVIDIA GPU and filesystem usage, plus allocated sizes of configured model and artifact directories. It is refreshed at most hourly, even while the executor is idle. No local paths, filenames or device names are published in this report.
+The WebDAV jobs folder itself contains `diagnostics.json`, with server uptime, CPU, RAM, swap, NVIDIA GPU and filesystem usage, plus allocated sizes of configured model and artifact directories. It is refreshed hourly by default, even while the executor is idle, on its own configurable schedule (`--diagnostics-interval-s`). No local paths, filenames or device names are published in this report.
 
 For a fresh local measurement:
 
@@ -261,4 +264,4 @@ The tests use the standard library, synthetic data, temporary local Git reposito
 
 ## Acknowledgments
 
-MARMOTTA was developed as part of the TEDIA project, supported by the French National Research Agency (ANR) under grant [ANR-24-CE45-1133](https://doi.org/10.67599/ANR-24-CE45-1133).
+HERMINE was developed as part of the TEDIA project, supported by the French National Research Agency (ANR) under grant [ANR-24-CE45-1133](https://doi.org/10.67599/ANR-24-CE45-1133).

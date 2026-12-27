@@ -35,14 +35,13 @@ class DiagnosticTests(unittest.TestCase):
         self.models = self.artifacts / 'models'
         self.models.mkdir(parents=True)
         self.service = Service.__new__(Service)
-        self.service.args = SimpleNamespace(poll_interval_s=3600., timeout_s=2.)
+        self.service.args = SimpleNamespace(poll_interval_s=3600., diagnostics_interval_s=3600., timeout_s=2.)
         self.service.stop = threading.Event()
         self.service.admission_needed = threading.Event()
         self.service.config = dict(url='https://example.invalid/', username='test',
                                    password='test', report_root='jobs')
         self.service.diagnostic_directories = {
             'Artifacts': str(self.artifacts), 'Models': str(self.models)}
-        self.service.next_diagnostics = 0.
         self.service.remote_jobs = {}
         self.service.spool = self.root / 'inbox'
         self.service.queue = self.root / 'queue'
@@ -96,46 +95,73 @@ class DiagnosticTests(unittest.TestCase):
         collect.assert_not_called()
         publish.assert_not_called()
 
-    def test_hourly_inbox_scan_publishes_at_root_even_when_idle(self):
-        for jobs in ([], ['active']):
-            with self.subTest(jobs=jobs), \
-                    patch('hermine.orchestrator.service.JobInbox') as inbox, \
-                    patch('hermine.orchestrator.service.JobQueue') as queue, \
-                    patch('hermine.orchestrator.service.scan', return_value=dict(
-                        incomplete=0, rejected=0, errors=0)), \
-                    patch('hermine.orchestrator.service.collect_snapshot', return_value=self.report) as collect, \
-                    patch('hermine.orchestrator.service.publish_files') as publish:
-                inbox.return_value.list_jobs.return_value = jobs
-                queue.return_value.rows = {
-                    job: {'status': 'running'} for job in jobs}
-                self.service.scan_once()
-                collect.assert_called_once_with(self.service.diagnostic_directories)
-                publish.assert_called_once()
-                files, = publish.call_args.args
-                name, data, mime = files[0]
-                self.assertEqual((name, mime), ('diagnostics.json', 'application/json'))
-                self.assertEqual(json.loads(data), self.report)
-                self.assertEqual(publish.call_args.kwargs['report_root'], 'jobs')
-                self.assertTrue(self.service.admission_needed.is_set())
-                self.assertNotIn(str(self.root), data.decode())
-
-    def test_shorter_inbox_interval_never_increases_diagnostic_frequency(self):
-        self.service.args.poll_interval_s = 60.
-        with patch('hermine.orchestrator.service.collect_snapshot', return_value=self.report) as collect, \
+    def test_diagnostics_publish_at_root_without_reading_jobs(self):
+        with patch('hermine.orchestrator.service.JobInbox', side_effect=AssertionError), \
+                patch('hermine.orchestrator.service.JobQueue', side_effect=AssertionError), \
+                patch('hermine.orchestrator.service.collect_snapshot', return_value=self.report) as collect, \
                 patch('hermine.orchestrator.service.publish_files') as publish:
-            for t in (0., 60., 120., 3599., 3600., 3650., 7200.):
-                self.service.publish_diagnostics(t)
-        self.assertEqual(collect.call_count, 3)
-        self.assertEqual(publish.call_count, 3)
+            self.service.publish_diagnostics()
+        collect.assert_called_once_with(self.service.diagnostic_directories)
+        publish.assert_called_once()
+        files, = publish.call_args.args
+        name, data, mime = files[0]
+        self.assertEqual((name, mime), ('diagnostics.json', 'application/json'))
+        self.assertEqual(json.loads(data), self.report)
+        self.assertEqual(publish.call_args.kwargs['report_root'], 'jobs')
+        self.assertNotIn(str(self.root), data.decode())
 
-    def test_failed_publication_is_not_retried_on_shortened_poll(self):
+    def diagnostic_cycles(self, *, failure=False):
+        now = 0.
+        waits = 0
+        starts = []
+
+        def publish(*args, **kwargs):
+            starts.append(now)
+            if failure:
+                raise WebDAVError('offline')
+
+        def wait(seconds):
+            nonlocal now, waits
+            now += seconds
+            waits += 1
+            if waits == 3:
+                self.service.stop.set()
+            return self.service.stop.is_set()
+
+        with patch.object(self.service.stop, 'wait', side_effect=wait), \
+                patch('hermine.orchestrator.service.time.monotonic', side_effect=lambda: now), \
+                patch('hermine.orchestrator.service.JobInbox', side_effect=AssertionError), \
+                patch('hermine.orchestrator.service.collect_snapshot', return_value=self.report) as collect, \
+                patch('hermine.orchestrator.service.publish_files', side_effect=publish):
+            self.service.diagnostics_loop()
+        self.assertEqual(collect.call_count, 3)
+        return starts
+
+    def test_default_diagnostics_cadence_independent_of_faster_inbox(self):
         self.service.args.poll_interval_s = 60.
-        with patch('hermine.orchestrator.service.collect_snapshot', return_value=self.report), \
-                patch('hermine.orchestrator.service.publish_files', side_effect=WebDAVError('offline')) as publish:
-            self.service.publish_diagnostics(10.)
-            self.service.publish_diagnostics(70.)
-            self.service.publish_diagnostics(3610.)
-        self.assertEqual(publish.call_count, 2)
+        self.assertEqual(self.diagnostic_cycles(), [0., 3600., 7200.])
+
+    def test_custom_diagnostics_cadence_faster_than_inbox(self):
+        self.service.args.poll_interval_s = 600.
+        self.service.args.diagnostics_interval_s = 300.
+        self.assertEqual(self.diagnostic_cycles(), [0., 300., 600.])
+
+    def test_failed_diagnostic_publication_retried_only_at_diagnostic_interval(self):
+        self.service.args.poll_interval_s = 60.
+        self.service.args.diagnostics_interval_s = 300.
+        self.assertEqual(self.diagnostic_cycles(failure=True), [0., 300., 600.])
+
+    def test_successful_inbox_scan_does_not_trigger_diagnostics(self):
+        with patch('hermine.orchestrator.service.JobInbox') as inbox, \
+                patch('hermine.orchestrator.service.JobQueue') as queue, \
+                patch('hermine.orchestrator.service.scan', return_value=dict(
+                    incomplete=0, rejected=0, errors=0)), \
+                patch.object(self.service, 'publish_diagnostics') as diagnostic:
+            inbox.return_value.list_jobs.return_value = []
+            queue.return_value.rows = {}
+            self.service.scan_once()
+        diagnostic.assert_not_called()
+        self.assertTrue(self.service.admission_needed.is_set())
 
     def test_failed_remote_listing_does_not_trigger_another_request(self):
         with patch('hermine.orchestrator.service.JobInbox') as inbox, \
@@ -154,12 +180,14 @@ class DiagnosticTests(unittest.TestCase):
                 patch('hermine.orchestrator.service.publish_files') as publish:
             inbox.return_value.list_jobs.return_value = []
             self.service.scan_once()
+            publish.assert_not_called()
+            self.service.publish_diagnostics()
         publish.assert_called_once()
 
     def test_collection_failure_does_not_replace_previous_snapshot(self):
         with patch('hermine.orchestrator.service.collect_snapshot', side_effect=RuntimeError('local failure')), \
                 patch('hermine.orchestrator.service.publish_files') as publish:
-            self.service.publish_diagnostics(0.)
+            self.service.publish_diagnostics()
         publish.assert_not_called()
 
     def test_stop_during_collection_prevents_upload(self):
@@ -168,7 +196,7 @@ class DiagnosticTests(unittest.TestCase):
             return self.report
         with patch('hermine.orchestrator.service.collect_snapshot', side_effect=collect), \
                 patch('hermine.orchestrator.service.publish_files') as publish:
-            self.service.publish_diagnostics(0.)
+            self.service.publish_diagnostics()
         publish.assert_not_called()
 
     def test_service_uses_only_locally_configured_artifacts_and_models(self):
