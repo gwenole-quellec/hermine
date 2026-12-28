@@ -114,6 +114,42 @@ The private registry maps aliases to GitHub repositories, as illustrated in the 
 
 The controller creates a private bare Git cache under `git/<alias>.git` in the state directory, then fetches the requested revision and creates a detached worktree. Subsequent jobs reuse the cache. Remote jobs must specify an approved alias, never a URL, local path or Python interpreter. Restart the service after changing local configuration.
 
+### Private repository authentication
+
+HERMINE fetches approved repositories over HTTPS using Git as the service user, without interactive prompts. For private repositories, configure Git authentication before submitting a job. Do not put credentials in the repository registry, job submissions, repository URLs or application environment. HERMINE clears inherited `GIT_*` environment overrides, so use the service user's Git configuration and credential helper rather than session-specific variables.
+
+Use a [fine-grained GitHub personal access token](https://github.com/settings/personal-access-tokens/new) limited to the required repositories, with repository Contents permission set to Read-only and an appropriate expiration date. Prefer an approved persistent credential helper backed by secure storage that is available to the systemd user service without interactive unlocking. Git's in-memory credential cache is not suitable for unattended operation after expiration or reboot.
+
+On a headless Linux machine, if the local security policy permits storing a token unencrypted on disk, the [Git credential-store helper](https://git-scm.com/docs/git-credential-store) is a simple alternative. Its file is protected by filesystem permissions, not encryption. Configure it for each approved private repository rather than changing the default credential helper for all Git operations. Run the following as the service user, replacing the example repository with the approved GitHub repository:
+
+```bash
+umask 077
+mkdir -p ~/.config/hermine
+chmod 700 ~/.config/hermine
+touch ~/.config/hermine/git-credentials
+chmod 600 ~/.config/hermine/git-credentials
+
+URL="https://github.com/owner/example-project.git"
+KEY="credential.$URL"
+
+git config --global --replace-all "$KEY.helper" ""
+git config --global --add "$KEY.helper" \
+    "store --file=$HOME/.config/hermine/git-credentials"
+git config --global "$KEY.useHttpPath" true
+
+git ls-remote "$URL" HEAD
+```
+
+When prompted, enter your GitHub login and the token as the password; never include the token in a command or shell history. The empty helper entry resets inherited helpers for this repository, and the URL path is included in credential matching. Repeat the repository-specific Git configuration and interactive connection test for each approved private repository; the same private credentials file can hold entries for multiple repositories.
+
+Verify non-interactive access before submitting a job:
+
+```bash
+GIT_TERMINAL_PROMPT=0 git ls-remote "$URL" HEAD </dev/null
+```
+
+A successful command prints the remote HEAD commit. The configured helper must also work in the service user's systemd environment after logout and reboot. Keep TLS certificate verification enabled. Renew or revoke tokens as appropriate; a persistent helper does not extend their validity. If authentication fails, test Git directly as the service user to retrieve the underlying error, taking care not to disclose credentials. A terminally failed job must be resubmitted with a new job ID after correcting the configuration; do not reset the orchestrator's state.
+
 ## Supervision and safeguards
 
 ### Local state and recovery

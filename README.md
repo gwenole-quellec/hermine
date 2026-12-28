@@ -78,6 +78,8 @@ Approve external applications in `~/.config/hermine/repositories.json`:
 
 Replace the example alias, repository and source layout with those of your application. No manual clone is required: the controller fetches the approved repository and creates a detached worktree at the requested revision. Application dependencies are installed automatically from the pinned `pyproject.toml`. The machine must have approved HTTPS access to GitHub and PyPI, including package download endpoints. See the [repository and runtime reference](src/hermine/orchestrator/README.md#approved-repositories) for details.
 
+For private GitHub repositories, configure persistent, non-interactive Git authentication as the service user before submitting jobs. See [private repository authentication](src/hermine/orchestrator/README.md#private-repository-authentication) for setup instructions and a connection test. Public repositories normally require no credentials.
+
 Keep the configuration files private and owned by the service user. The environment and repository registry files are optional when their features are not needed.
 
 ```bash
