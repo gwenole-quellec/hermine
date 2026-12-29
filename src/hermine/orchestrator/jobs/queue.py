@@ -3,10 +3,9 @@
 from contextlib import contextmanager
 from datetime import datetime
 import json
-import os
 import re
-import stat
 
+from hermine.common.configuration import read_private as read_private_file
 from hermine.orchestrator.jobs.inbox import (
     MAX_JSON_BYTES, InvalidJob, file_hashes, json_object, manifest,
     private_directory
@@ -41,17 +40,7 @@ def timestamp(value):
 
 
 def read_private(path, limit):
-    """Read an owned regular file, without following a symbolic link."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077):
-            raise QueueError('Invalid private file')
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise QueueError('Private file exceeds size limit')
-    return data
+    return read_private_file(path, limit, error=QueueError)
 
 
 def read_snapshot(path):

@@ -13,9 +13,9 @@ from unittest.mock import Mock, patch
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
-from hermine.common.webdav import WebDAVError
+from hermine.common.webdav import DAV, WebDAVError
 from hermine.orchestrator.jobs.acquisition import CACHE, scan
-from hermine.orchestrator.jobs.inbox import DAV, JobInbox, private_directory
+from hermine.orchestrator.jobs.inbox import JobInbox, private_directory
 from hermine.orchestrator.jobs.queue import JobQueue, locked_queue
 from hermine.orchestrator.jobs.removal import JobRemoval
 from hermine.orchestrator.service import Service

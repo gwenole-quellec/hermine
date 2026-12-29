@@ -1,10 +1,10 @@
 """Command-line entry point for model synchronization."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 
+from hermine.common.configuration import load_environment, model_directory
 from hermine.common.webdav import load_webdav_config
 
 from .synchronize import ModelSync, synchronize_and_report
@@ -32,9 +32,9 @@ def main():
 
     try:
         config = load_webdav_config(args.config)
-        environment = json.loads(args.environment.expanduser().read_text())
+        environment = load_environment(args.environment)
         sync = ModelSync(
-            config, args.remote_root, environment["MODELS_DIR"],
+            config, args.remote_root, model_directory(environment),
             dry_run=args.dry_run,
         )
         if args.dry_run:

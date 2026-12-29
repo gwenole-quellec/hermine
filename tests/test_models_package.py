@@ -42,6 +42,7 @@ class ModelPackageTests(unittest.TestCase):
     def test_cli_dispatch(self):
         environment = self.root / 'environment.json'
         environment.write_text(json.dumps({'MODELS_DIR': str(self.destination)}))
+        environment.chmod(0o600)
         options = [str(ROOT / 'models'), '--environment', str(environment),
                    '--remote-root', 'weights', '--state-dir', str(self.root / 'state')]
         with patch.object(cli.os, 'umask'), \
@@ -51,13 +52,13 @@ class ModelPackageTests(unittest.TestCase):
             sync.return_value.run.return_value = 0
             with patch.object(sys, 'argv', [*options, '--dry-run']):
                 self.assertEqual(cli.main(), 0)
-            sync.assert_called_once_with(CONFIG, 'weights', str(self.destination), dry_run=True)
+            sync.assert_called_once_with(CONFIG, 'weights', self.destination, dry_run=True)
             sync.return_value.run.assert_called_once()
             report.assert_not_called()
             sync.reset_mock()
             with patch.object(sys, 'argv', options):
                 self.assertEqual(cli.main(), 0)
-            sync.assert_called_once_with(CONFIG, 'weights', str(self.destination), dry_run=False)
+            sync.assert_called_once_with(CONFIG, 'weights', self.destination, dry_run=False)
             report.assert_called_once_with(sync.return_value, CONFIG, 'weights',
                                            self.root / 'state/state.json')
 
@@ -100,7 +101,7 @@ class ModelPackageTests(unittest.TestCase):
     def test_weak_etag_is_rejected(self):
         sync = ModelSync(CONFIG, 'weights', self.destination)
         with patch.object(sync, 'request', side_effect=AssertionError):
-            for etag in (None, '', 'W/"weak"'):
+            for etag in (None, '', 'W/"weak"', 'unquoted', '"' + 'x' * 1024 + '"'):
                 with self.subTest(etag=etag), self.assertRaises(ValueError):
                     sync.download(sync.base + 'model.pt', self.destination / 'model.pt', 8, etag)
         self.assertFalse(self.destination.exists())

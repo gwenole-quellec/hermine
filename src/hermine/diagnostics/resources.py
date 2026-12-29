@@ -36,7 +36,6 @@ def cpu_usage(sample_seconds=5):
         "logical_cores": os.cpu_count(),
         "available_cores": len(os.sched_getaffinity(0)),
         "used_percent": percentage(total - idle, total),
-        "sample_seconds": sample_seconds,
         "load_average_1m": load[0],
         "load_average_5m": load[1],
         "load_average_15m": load[2],
@@ -84,7 +83,6 @@ def gpu_usage():
         "index",
         "name",
         "utilization.gpu",
-        "utilization.memory",
         "memory.total",
         "memory.used",
         "temperature.gpu",
@@ -119,7 +117,7 @@ def gpu_usage():
         if len(values) != len(fields):
             continue
 
-        index, name, gpu, mem, total, used, temp = values
+        index, name, gpu, total, used, temp = values
 
         total = memory_bytes(total)
         used = memory_bytes(used)
@@ -128,7 +126,6 @@ def gpu_usage():
             "index": int(index),
             "name": name,
             "gpu_used_percent": number(gpu),
-            "memory_activity_percent": number(mem),
             "vram_total_bytes": total,
             "vram_used_bytes": used,
             "vram_used_percent": (

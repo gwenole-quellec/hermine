@@ -13,7 +13,7 @@ from hermine.common.webdav import WebDAVError, load_webdav_config, publish_files
 from hermine.diagnostics.snapshot import collect_snapshot
 from hermine.orchestrator.jobs.acquisition import scan
 from hermine.orchestrator.jobs.control import CANCEL_INTERVAL_S
-from hermine.orchestrator.jobs.environment import load_environment
+from hermine.common.configuration import load_environment
 from hermine.orchestrator.jobs.errors import job_errors
 from hermine.orchestrator.jobs.execution import (child_env, job_disk_violation, persisted_outputs,
                                          progress_markdown)

@@ -150,13 +150,13 @@ class PinnedSource:
         return None
 
 
-def group(entries):
+def group(entries, fields=FIELDS):
     counts = Counter()
     for entry in entries:
-        key = tuple(entry[field] for field in FIELDS)
+        key = tuple(entry[field] for field in fields)
         if key in counts or len(counts) < MAX_GROUPS:
             counts[key] += entry['occurrences']
-    return [dict(zip(FIELDS, key), occurrences=count)
+    return [dict(zip(fields, key), occurrences=count)
             for key, count in sorted(counts.items(), key=lambda item: repr(item[0]))]
 
 
@@ -327,14 +327,8 @@ def job_errors(root, row):
                 for entry in read_entries(path):
                     if entry['task'] is None or entry['task'] in tasks:
                         entries.append(dict(entry, campaign=name))
-    counts = Counter()
-    for entry in entries:
-        key = (entry['campaign'], *(entry[field] for field in FIELDS))
-        if key in counts or len(counts) < MAX_GROUPS:
-            counts[key] += entry['occurrences']
-    if not counts:
+    errors = group(entries, ('campaign', *FIELDS))
+    if not errors:
         return None
     return dict(version=1, job_id=row['job_id'], repository=row['repository'],
-                git_commit=row.get('git_commit'),
-                errors=[dict(zip(('campaign', *FIELDS), key), occurrences=count)
-                        for key, count in sorted(counts.items(), key=lambda item: repr(item[0]))])
+                git_commit=row.get('git_commit'), errors=errors)

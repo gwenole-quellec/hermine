@@ -74,16 +74,12 @@ class DiagnosticTests(unittest.TestCase):
     def test_directory_size_is_measured_only_once_for_formatted_report(self):
         with patch('os.statvfs', return_value=STATS), \
                 patch('hermine.diagnostics.storage.run_command', return_value='1024\tignored\n') as command:
-            directory = directory_usage(self.artifacts, include_apparent=False)
+            directory = directory_usage(self.artifacts)
         command.assert_called_once_with('du', '-s', '-x', '-B1', '--', str(self.artifacts))
         self.assertEqual(directory['filesystem_available_bytes'], 60 * GIB)
         self.assertEqual(directory['allocated_bytes'], 1024)
         self.assertNotIn('apparent_bytes', directory)
-        # Raw diagnostic callers can still opt for apparent size (default).
-        with patch('os.statvfs', return_value=STATS), \
-                patch('hermine.diagnostics.storage.run_command', side_effect=['1024\tx', '1000\tx']) as command:
-            self.assertEqual(directory_usage(self.artifacts)['apparent_bytes'], 1000)
-            self.assertEqual(command.call_count, 2)
+        self.assertNotIn('duration_s', directory)
 
     def test_safety_loop_never_uses_slow_diagnostic(self):
         with patch('os.statvfs', return_value=STATS), \
@@ -221,7 +217,7 @@ class DiagnosticTests(unittest.TestCase):
                 patch('hermine.diagnostics.snapshot.format_report', return_value=self.report):
             report = collect_snapshot(self.service.diagnostic_directories)
         resources.assert_called_once_with(5)
-        storage.assert_called_once_with(self.service.diagnostic_directories, include_apparent=False)
+        storage.assert_called_once_with(self.service.diagnostic_directories)
         self.assertIn('Measured at (UTC)', report)
 
     def test_standalone_diagnostic_is_fresh_and_has_no_job_side_effects(self):

@@ -7,7 +7,6 @@ import subprocess
 import sys
 import time
 import uuid
-from pathlib import Path
 
 from hermine.orchestrator.campaigns.reporting import markdown_text
 from hermine.orchestrator.campaigns.supervisor import CAMPAIGN_FIELDS, acquire, busy
@@ -18,10 +17,9 @@ from hermine.orchestrator.runtime.dependencies import (
     PROJECT_FILENAME, DependencyError, ProvisioningError,
     ensure_environment,
 )
-from hermine.orchestrator.jobs.environment import (
-    expand_argument,
-    frozen_environment, load_environment
-)
+from hermine.common.configuration import load_environment
+from hermine.orchestrator.jobs.commands import ExecutionError, command_key, resolve_command
+from hermine.orchestrator.jobs.environment import frozen_environment
 from hermine.orchestrator.jobs.inbox import MAX_JSON_BYTES, InvalidJob, json_object, manifest, private_directory
 from hermine.orchestrator.jobs.queue import (MAX_PREPARATION_FAILURES, JobQueue, locked_queue,
                                      read_private, read_snapshot)
@@ -40,25 +38,6 @@ from hermine.common.validation import valid_public_label
 
 
 MAX_SUPERVISOR_RESTARTS = 3
-
-
-class ExecutionError(StateError):
-    """An invalid local execution state or campaign."""
-
-
-def command_key(command):
-    if (not isinstance(command, list) or not all(isinstance(x, str) and x and '\0' not in x for x in command)
-            or not command or command[0] not in ('python', 'python3')):
-        raise ExecutionError('Only Python module commands are supported')
-    args = command[1:]
-    if args[:1] == ['-u']:
-        args = args[1:]
-    if (len(args) < 2 or args[0] != '-m'
-            or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*', args[1])):
-        raise ExecutionError('Only Python module commands are supported')
-    if any(x.split('=', 1)[0] in ('--plan', '--overwrite', '--') for x in args[2:]):
-        raise ExecutionError('Unsafe task execution mode')
-    return ('python', '-u', *[x for x in args if x != '--reuse'])
 
 
 def validate_module(module, versions, checkout, commit):
@@ -160,10 +139,8 @@ def approved_campaigns(snapshot, row, versions, checkout, commit, protected, res
                 raise ExecutionError('Invalid task')
             if not valid_public_label(task.get('label')):
                 raise ExecutionError('Invalid public task label: expected 1–128 printable characters')
-            command = command_key(task.get('command'))
+            command = resolve_command(task.get('command'), defaults)
             validate_module(command[3], versions, checkout, commit)
-            args = tuple(expand_argument(value, defaults) for value in command[4:])
-            command = command_key(list((*command[:4], *args)))
             try:
                 path = output_directory(command)
             except ValueError as error:

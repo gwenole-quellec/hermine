@@ -18,8 +18,8 @@ from hermine.common.validation import valid_id
 from hermine.common.webdav import WebDAVError, publish_files
 from hermine.orchestrator.campaigns.supervisor import busy
 from hermine.orchestrator.jobs.control import active_locks
-from hermine.orchestrator.jobs.environment import expand_argument, load_environment
-from hermine.orchestrator.jobs.execution import command_key
+from hermine.common.configuration import load_environment
+from hermine.orchestrator.jobs.commands import command_key, resolve_command
 from hermine.orchestrator.jobs.outputs import output_directory, planned_output, plan_outputs
 from hermine.orchestrator.jobs.inbox import (MAX_JSON_BYTES, InvalidJob, json_object, manifest,
                                      private_directory)
@@ -114,9 +114,7 @@ def submitted_commands(spool, row, run, defaults):
         raw = read_record(spool / name)
         commands = []
         for task in raw['tasks']:
-            command = command_key(task['command'])
-            commands.append(command_key([*command[:4],
-                                         *(expand_argument(x, variables) for x in command[4:])]))
+            commands.append(resolve_command(task['command'], variables))
         yield name, commands
 
 

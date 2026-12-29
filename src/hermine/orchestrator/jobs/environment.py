@@ -2,25 +2,12 @@
 
 import re
 
-from hermine.orchestrator.jobs.inbox import MAX_JSON_BYTES, json_object, private_directory
-from hermine.orchestrator.jobs.queue import read_private
+from hermine.common.configuration import load_environment
+from hermine.orchestrator.jobs.inbox import private_directory
 from hermine.common.state import write_json_atomic
 
 
-NAME = re.compile(r'[A-Z_][A-Z0-9_]*')
 VARIABLE = re.compile(r'\$\{([^{}]*)\}')
-RESERVED = {'JOB_ID', 'RESULTS_FILE'}
-
-
-def validate(values):
-    if any(not NAME.fullmatch(k) or k in RESERVED or not isinstance(v, str)
-           or '\0' in v for k, v in values.items()):
-        raise ValueError('Invalid local environment variable')
-    return values
-
-
-def load_environment(path):
-    return validate(json_object(read_private(path, MAX_JSON_BYTES))) if path else {}
 
 
 def frozen_environment(root, values):

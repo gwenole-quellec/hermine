@@ -12,11 +12,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from hermine.common.configuration import (
+    MAX_JSON_BYTES, json_object, load_environment, model_directory, read_private,
+)
 from hermine.common.state import write_text_atomic
 from hermine.common.webdav import _remote_folder, load_webdav_config
-from hermine.orchestrator.jobs.environment import load_environment
-from hermine.orchestrator.jobs.inbox import MAX_JSON_BYTES, json_object
-from hermine.orchestrator.jobs.queue import read_private
 from hermine.orchestrator.runtime.repositories import overlaps
 
 
@@ -152,8 +152,7 @@ def validate_configuration(args):
         # Validate readability and private JSON. The controller checks repo policy.
         json_object(read_private(args.repositories, MAX_JSON_BYTES))
     if args.with_models:
-        if not environment.get('MODELS_DIR') or not Path(environment['MODELS_DIR']).is_absolute():
-            raise ValueError('Model sync requires an absolute MODELS_DIR in environment.json')
+        model_directory(environment)
         _remote_folder(config['url'], args.remote_model_root)
         if (any(overlaps(path, args.model_sync_state_dir.resolve()) for path in protected)
                 or overlaps(args.state_dir.resolve(), args.model_sync_state_dir.resolve())):
