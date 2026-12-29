@@ -13,7 +13,7 @@ Run the installed controller with `python -m hermine.orchestrator`. The table li
 | `--repositories` | None | Private approved repository registry. |
 | `--state-dir` | `~/.local/state/hermine` | Persistent controller state, outside the installed package. |
 | `--poll-interval-s` | 3600 | Inbox scan interval, including while idle. |
-| `--report-interval-s` | 60 | Changed job status, progress and result publication interval. |
+| `--report-interval-s` | 60 | Changed job status, progress, errors and result publication interval. |
 | `--diagnostics-interval-s` | 3600 | Independent server diagnostics publication interval, including while idle. |
 | `--check-interval-s` | 5 | Local executor supervision interval. |
 | `--retry-interval-s` | 60 | Delay before retrying executor preparation or startup. |
@@ -198,6 +198,16 @@ The [two-step removal protocol](../../../README.md#5-remove-a-job-and-its-artifa
 Incomplete or invalid inbox submissions defer removal. The controller uses explicit path arguments, frozen plans and unit records; it cannot infer dependencies of unrelated applications or prove content identity from metadata-only fingerprints. Allocated size is an estimate, not guaranteed reclaimed space.
 
 An interruption leaves a durable local deletion journal. Keep the original confirmation to allow continuation; an inconsistent transaction may require local administrator intervention. After completing removal the controller publishes final `status.json` and `remove-report.json`, then persists the acknowledgement. If publication fails, it retries during the ordinary inbox cycle without reading the submission or removal requests again. After acknowledgement, no further individual WebDAV requests are made for that job, even after restart.
+
+## Error reporting
+
+HERMINE records diagnostics for preparation failures and failed campaign and task attempts. It recognizes ordinary Python tracebacks, including those printed by parallel workers, without importing the application or requiring a task library. The existing publication cycle uploads changed `errors.json` reports in each job directory; no additional remote poll is performed. Errors remain visible if a later retry succeeds. Occurrences count recognized traceback events (or preparation/launch failures), not distinct failed work units.
+
+Each entry contains the submitted campaign filename, task ID, original exception type when recognized, optional static message template, repository-relative source file, function, line and occurrence count. Preparation failures have no campaign or task. Missing or unrecognized fields are null. A captured process failure without a recognizable exception has a null exception. The original cause of a chained traceback is preferred to its wrapper.
+
+Logs and their dynamic exception messages never leave the processing machine. A message template is extracted only from an explicit raise with a literal string or f-string in the pinned Git source at the innermost traceback frame; expressions become `<value>`. A conservative filter rejects suspicious literals, paths, credentials and nonprintable text. Unsupported expressions have a null message. Source locations are restricted to tracked regular Python files in the selected commit. Built-in exception types and explicitly verified application exception types can be reported; other types may be null. Approved repository source and public campaign/task names must not contain confidential information, including in static exception strings. This is diagnostic filtering, not a general-purpose data anonymizer.
+
+Error extraction is best effort and bounded: it examines at most the last 16 MiB of each failed worker log, limits individual lines, source files and distinct groups, and may omit errors from very large or malformed logs. Tracebacks emitted by a process that has not yet completed, or whose wrapper was lost before recording the report, may not be available. Occurrences are not necessarily exhaustive. Raw local logs remain the authoritative troubleshooting source. Failed or unavailable error reporting never changes the scientific retry or success decision.
 
 ## Application interface
 

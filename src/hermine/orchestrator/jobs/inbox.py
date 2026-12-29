@@ -25,7 +25,7 @@ MAX_JSON_BYTES = 1024 * 1024
 MAX_LIST_BYTES = 8 * 1024 * 1024
 MAX_CAMPAIGNS = 32
 FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.json")
-RESERVED = {"job.json", "status.json", "progress.json", "results.json", "receipt.json", "cancel.json",
+RESERVED = {"job.json", "status.json", "progress.json", "results.json", "errors.json", "receipt.json", "cancel.json",
             "remove-request.json", "remove-report.json", "remove.json"}
 DAV = "{DAV:}"
 

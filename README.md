@@ -180,9 +180,10 @@ Read the following files from the job's WebDAV directory:
 | `status.json` | Queued/running/terminal status, repository and resolved Git commit. |
 | `progress.md`, `progress.json` | Human- and machine-readable progress across campaigns. |
 | `results.json` | Optional aggregate results, published after job success. |
+| `errors.json` | Grouped diagnostics from failed preparation and task attempts, without raw logs. |
 | `remove-report.json` | Review and outcome of a removal request, if requested. |
 
-The inbox is scanned hourly and changed job reports are published every 15 minutes by default when installed with `hermine-configure`. Failed publications are retried independently of calculations. A job that has not yet been acknowledged may simply be waiting for the next inbox scan.
+The inbox is scanned hourly and changed job reports are published every 15 minutes by default when installed with `hermine-configure`. Failed publications are retried independently of calculations. A job that has not yet been acknowledged may simply be waiting for the next inbox scan. Error reports use the same publication cycle and require no changes to application code. See the [error-reporting reference](src/hermine/orchestrator/README.md#error-reporting) for the disclosure rules.
 
 ### Retrieve scientific results
 

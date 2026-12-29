@@ -206,7 +206,7 @@ def unstarted_terminal(row, run):
     if not run.exists():
         return True
     return run.is_dir() and all(
-        p.name in ('environment.json', 'runtime.json') and p.is_file() and not p.is_symlink()
+        p.name in ('environment.json', 'runtime.json', 'preparation-errors.json') and p.is_file() and not p.is_symlink()
         for p in run.iterdir()
     )
 

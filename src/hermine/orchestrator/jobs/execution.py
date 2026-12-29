@@ -12,6 +12,7 @@ from pathlib import Path
 from hermine.orchestrator.campaigns.reporting import markdown_text
 from hermine.orchestrator.campaigns.supervisor import CAMPAIGN_FIELDS, acquire, busy
 from hermine.orchestrator.jobs.control import PROCESS_TOKEN, stop_processes
+from hermine.orchestrator.jobs.errors import exception_entry, record, record_preparation
 from hermine.orchestrator.runtime.dependencies import (
     PROJECT_FILENAME, DependencyError, ProvisioningError,
     ensure_environment,
@@ -180,6 +181,7 @@ def worker(directory, fd):
             code = child.wait()
         except (OSError, StateError, ValueError, KeyError, TypeError) as error:
             print(f'Campaign launch unavailable: {error}', flush=True)
+            record(directory / 'errors.json', [exception_entry(error)])
             code = 2
         write_json_atomic(directory / 'exit.json', {'exit_code': code, 'finished_at': utc_now()})
     finally:
@@ -259,7 +261,8 @@ class Execution:
                                              stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
                                              start_new_session=True, pass_fds=(fd,))
                     self.children.append(child)
-                except OSError:
+                except OSError as error:
+                    record(attempt / 'errors.json', [exception_entry(error)])
                     write_json_atomic(attempt / 'exit.json', dict(exit_code=2, finished_at=utc_now()))
             print(f"{self.job}: campaign {i+1}, supervisor attempt {row['attempts']}", flush=True)
         finally:
@@ -510,11 +513,15 @@ def run(args):
             if row is None or row['status'] == 'preparing':
                 try:
                     prepared = prepare(queue, spool, registry)
-                except UnapprovedRef:
-                    raise  # prepare already persisted a permanent rejection.
-                except VersionError:
+                except UnapprovedRef as error:
+                    # prepare already persisted a permanent rejection.
+                    if candidate is not None:
+                        record_preparation(runs / candidate['job_id'], error)
+                    raise
+                except VersionError as error:
                     active = queue.active()
                     if active is not None and active['status'] == 'preparing':
+                        record_preparation(runs / active['job_id'], error)
                         failures = queue.preparation_failed(active['job_id'])
                         print(f"{active['job_id']}: Git preparation failure {failures}/{MAX_PREPARATION_FAILURES}", flush=True)
                     raise
@@ -554,14 +561,16 @@ def run(args):
                 repository=row['repository'],
                 source_root=versions.source_root,
             )
-        except (ProvisioningError, PythonRuntimeError, VersionError):
+        except (ProvisioningError, PythonRuntimeError, VersionError) as error:
             if row['status'] == 'preparing':
+                record_preparation(runs / job, error)
                 with locked_queue(queue_root) as queue:
                     failures = queue.preparation_failed(job)
                 print(f'{job}: preparation failure {failures}/{MAX_PREPARATION_FAILURES}', flush=True)
             raise
-        except (ExecutionError, InvalidJob, ValueError):
+        except (ExecutionError, InvalidJob, ValueError) as error:
             if row['status'] == 'preparing':
+                record_preparation(runs / job, error)
                 with locked_queue(queue_root) as queue:
                     queue.transition(job, 'rejected', expected='preparing')
             raise
