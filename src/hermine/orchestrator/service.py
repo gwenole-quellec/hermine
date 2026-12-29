@@ -296,13 +296,11 @@ class Service:
         job = row['job_id']
         key = (job, row.get('git_commit'))
         if self.disk_paths is None or self.disk_paths[0] != key:
-            try:
-                outputs = persisted_outputs(self.runs / job, row)
-                self.disk_paths = (key, outputs)
-            except (StateError, InvalidJob, OSError, ValueError, KeyError, TypeError):
-                outputs = None
-        else:
-            outputs = self.disk_paths[1]
+            self.disk_paths = (key, {})
+        try:
+            outputs = persisted_outputs(self.runs / job, row, self.disk_paths[1])
+        except (StateError, InvalidJob, OSError, ValueError, KeyError, TypeError):
+            outputs = None
         violation = job_disk_violation(self.args, self.root, outputs)
         if violation is not None:
             try:

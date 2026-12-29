@@ -207,9 +207,11 @@ class CancellationTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'),
                          'Linux pidfd support required')
     def test_real_job_cancel_after_executor_loss(self):
-        state, output = self.root / 'state', self.root / 'output'
-        commit, registry = pinned_application(self.root, state, FIXTURE)
-        queue_dir = self.seed_queue(state, commit, output=output)
+        state, boundary = self.root / 'state', self.root / 'output'
+        output = boundary / 'qualification'
+        code = FIXTURE.replace('root = args.output.resolve()', 'root = args.output.resolve() / "qualification"')
+        commit, registry = pinned_application(self.root, state, code)
+        queue_dir = self.seed_queue(state, commit, output=boundary)
         fixture_runtime(self.root, state / 'runs/job')
         command = [sys.executable, '-u', '-m', 'hermine.orchestrator', '_execute',
                    '--repositories', str(registry), '--state-dir', str(state),

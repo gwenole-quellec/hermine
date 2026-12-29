@@ -23,6 +23,7 @@ from hermine.orchestrator.campaigns.reporting import (
     markdown_text, render_markdown
 )
 from hermine.orchestrator.paths import CONTROLLER
+from hermine.orchestrator.jobs.outputs import planned_output, plan_outputs, validate_unit_outputs
 from hermine.orchestrator.jobs.errors import (
     error_entry, exception_entry, extract_errors, log_errors, record, record_event,
 )
@@ -197,10 +198,8 @@ def describe(task, timeout, checkout, source_root, python):
         if type(plan["n_units"]) is not int or plan["n_units"] < 1 or plan["n_units"] != len(plan["units"]):
             raise ValueError("Invalid unit count")
 
-        root = Path(plan["output_root"])
-
-        if not root.is_absolute() or root != root.resolve():
-            raise ValueError("Invalid output root")
+        root = planned_output(task["command"], plan)
+        validate_unit_outputs(root, plan)
 
         if len({unit["id"] for unit in plan["units"]}) != plan["n_units"]:
             raise ValueError("Duplicate unit IDs")
@@ -365,6 +364,13 @@ class Campaign:
                     or canonical_json(self.frozen.get("configuration")) != canonical_json(config)
                     or self.frozen.get("runtime") != runtime):
                 raise CampaignError("Campaign configuration changed; use a new campaign directory")
+
+            # Revalidate the authoritative plan before observing or launching work.
+            planned = plan_outputs([t["command"] for t in config["tasks"]], self.frozen)
+            if any(overlaps(path, root) for path in planned):
+                raise CampaignError("Campaign and scientific task output roots must be disjoint")
+            for path, entry in zip(planned, self.frozen["plans"]):
+                validate_unit_outputs(path, entry["plan"])
 
         else:
 

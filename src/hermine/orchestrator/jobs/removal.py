@@ -19,7 +19,8 @@ from hermine.common.webdav import WebDAVError, publish_files
 from hermine.orchestrator.campaigns.supervisor import busy
 from hermine.orchestrator.jobs.control import active_locks
 from hermine.orchestrator.jobs.environment import expand_argument, load_environment
-from hermine.orchestrator.jobs.execution import command_key, output_directory
+from hermine.orchestrator.jobs.execution import command_key
+from hermine.orchestrator.jobs.outputs import output_directory, planned_output, plan_outputs
 from hermine.orchestrator.jobs.inbox import (MAX_JSON_BYTES, InvalidJob, json_object, manifest,
                                      private_directory)
 from hermine.orchestrator.jobs.queue import (TERMINAL, JobQueue, locked_queue, read_private,
@@ -85,9 +86,15 @@ def tree_inventory(root, *, allowed=None):
                 fingerprint=digest.hexdigest(), allocated_bytes=size), files
 
 
-def absolute_paths(command):
+def absolute_paths(command, *, omit_output=False):
     """Path-bearing arguments in the existing explicit-path task contract."""
-    for arg in command[4:]:
+    args = iter(command[4:])
+    for arg in args:
+        if omit_output and arg == '--output':
+            next(args, None)
+            continue
+        if omit_output and arg.startswith('--output='):
+            continue
         value = arg.split('=', 1)[1] if arg.startswith('--') and '=' in arg else arg
         if value.startswith('/'):
             yield Path(value).resolve()
@@ -131,12 +138,10 @@ def execution_records(run, row, submissions):
             yield index, commands, None
             continue
         plan = read_record(plan_path)
-        if (plan['version'] != 1 or len(plan['plans']) != len(commands)
-                or len(plan['configuration']['tasks']) != len(commands)):
-            raise RemovalError('Invalid campaign plan')
-        for command, task, entry in zip(commands, plan['configuration']['tasks'], plan['plans']):
-            if tuple(task['command'][1:]) != tuple(command[1:]) or entry['plan']['output_root'] != str(output_directory(command)):
-                raise RemovalError('Plan differs from normalized command')
+        try:
+            plan_outputs(commands, plan)
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            raise RemovalError('Plan differs from normalized command or output boundary') from error
         yield index, commands, plan
 
 
@@ -244,15 +249,20 @@ class JobRemoval:
                 for cmd in commands:
                     paths.extend(absolute_paths(cmd))
             if (run / 'execution.json').exists():
-                for _, _, plan in execution_records(run, row, submissions):
+                for _, commands, plan in execution_records(run, row, submissions):
                     if plan is not None:
-                        for entry in plan['plans']:
+                        for command, entry in zip(commands, plan['plans']):
+                            paths.append(planned_output(command, entry['plan']))
                             for unit in entry['plan']['units']:
                                 for value in unit['inputs']:
                                     if not Path(value).is_absolute():
                                         raise RemovalError('Non-absolute input in another job plan')
                                     paths.append(Path(value).resolve())
         return paths
+
+    def crosses_mount(self, root):
+        return any(p != self.artifacts and p.is_relative_to(self.artifacts)
+                   and root.is_relative_to(p) for p in mounted_paths())
 
     def inspect(self, queue, row):
         job = row['job_id']
@@ -280,21 +290,32 @@ class JobRemoval:
         roots = []
         for index, commands, plan in execution_records(run, row, submissions):
             for i, cmd in enumerate(commands):
-                root = output_directory(cmd)
+                boundary = output_directory(cmd)
+                if not boundary.is_relative_to(self.artifacts):
+                    raise RemovalError(f'Campaign {index}, task {i + 1}: command output outside approved storage')
+                if plan is None:
+                    # No plan is not proof of ownership, even if a directory
+                    # with the commanded name happens to exist.
+                    if boundary.exists():
+                        raise RemovalError(f'Campaign {index}, task {i + 1}: output has no frozen task plan')
+                    continue
+                root = planned_output(cmd, plan['plans'][i]['plan'])
                 if (root == self.artifacts or not root.is_relative_to(self.artifacts)
                         or any(overlaps(root, p) for p in self.protected + refs)
                         or any(overlaps(root, Path(r['path'])) for r in roots)):
                     raise RemovalError(f'Campaign {index}, task {i + 1}: output outside approved storage or referenced by another job')
+                if self.crosses_mount(root):
+                    raise RemovalError(f'Campaign {index}, task {i + 1}: output crosses a nested mount')
                 if not root.exists():
-                    if plan is not None:
-                        state = read_record(run / f'campaign-{index:03d}' / 'run' / 'campaign_state.json')
-                        if state['tasks'][i]['first_started_at'] is not None:
-                            raise RemovalError(f'Campaign {index}, task {i + 1}: started output is missing')
+                    state = read_record(run / f'campaign-{index:03d}' / 'run' / 'campaign_state.json')
+                    if state['tasks'][i]['first_started_at'] is not None:
+                        raise RemovalError(f'Campaign {index}, task {i + 1}: started output is missing')
                     continue
-                if any(overlaps(root, p) for p in absolute_paths(cmd) if p != root):
+                # Ignore the explicit output boundary itself (it may be a
+                # parent). All other absolute arguments still protect data,
+                # including a separate input argument equal to that boundary.
+                if any(overlaps(root, p) for p in absolute_paths(cmd, omit_output=True)):
                     raise RemovalError(f'Campaign {index}, task {i + 1}: output overlaps a declared argument')
-                if plan is None:
-                    raise RemovalError(f'Campaign {index}, task {i + 1}: output has no frozen task plan')
                 state = read_record(run / f'campaign-{index:03d}' / 'run' / 'campaign_state.json')
                 try:
                     record = owned_output(root, plan['plans'][i], state['tasks'][i]['first_started_at'],
@@ -389,6 +410,7 @@ class JobRemoval:
             root, stage = Path(record['path']), Path(record['stage'])
             if (root == self.artifacts or not root.is_relative_to(self.artifacts)
                     or root != root.resolve() or stage != stage.resolve()
+                    or self.crosses_mount(root) or self.crosses_mount(stage)
                     or stage != root.parent / ('.hermine-remove-' + journal['confirmation_id'] + '-' + str(i))
                     or any(overlaps(p, r) for p in (root, stage) for r in self.protected + refs)):
                 raise RemovalError('Removal path no longer authorized')

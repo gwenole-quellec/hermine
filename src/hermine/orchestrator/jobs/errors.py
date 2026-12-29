@@ -3,6 +3,7 @@
 Logs are untrusted: never publish their messages, source snippets or paths.
 Only an explicit raise in the pinned Git tree can supply a message template.
 """
+
 import ast
 import builtins
 from collections import Counter
@@ -18,6 +19,7 @@ from hermine.common.state import StateError, write_json_atomic
 from hermine.common.validation import valid_id
 from hermine.orchestrator.jobs.inbox import FILENAME, MAX_JSON_BYTES, json_object
 from hermine.orchestrator.jobs.queue import read_private
+
 
 MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_LINE_BYTES = 8192

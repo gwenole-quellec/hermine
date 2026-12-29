@@ -13,21 +13,39 @@
 
 HERMINE is a lightweight orchestrator for executing reproducible scientific and data-processing jobs on remote Linux machines. It retrieves job descriptions from a WebDAV server, runs approved Python applications at pinned Git revisions in isolated environments, and publishes progress, server diagnostics and explicitly selected aggregate results. Input data and intermediate artifacts stay on the processing machine.
 
+## How it works
+
+HERMINE separates remote experiment management from application-specific computation:
+
+```text
+WebDAV server                        Processing machine
+--------------                       ------------------
+job.json + campaigns  ------------>  Queue
+                                       |
+                                       v
+                                     Pinned Git revision
+                                     Managed Python environment
+                                       |
+                                       v
+                                     Campaigns -> Tasks -> Units
+                                       |
+reports and results   <------------  Local state and supervision
+```
+
+- A **job** selects an approved Git repository and a tag or commit, and lists one or more campaigns.
+- A **campaign** defines an ordered series of processing tasks and their retry policy.
+- A **task** invokes a Python module that declares and processes work units, saves outputs and reports progress.
+- A **unit** is an application-defined piece of work. Applications may process independent units in parallel and reuse previously validated outputs.
+
+The orchestrator acquires immutable submissions, prepares the selected code and its dependencies, and runs jobs, campaigns and tasks sequentially. Persistent state allows execution to resume after a service restart without resetting retry budgets. Applications manage unit-level validation, reuse and parallelism; HERMINE manages scheduling, retries and supervision. Network communication runs independently of computation, so a temporary WebDAV outage need not interrupt local execution.
+
+The same interface allows users to monitor progress, retrieve authorized results, cancel jobs and request removal of their artifacts remotely. Server diagnostics and optional model synchronization run independently of scientific jobs.
+
 ## Getting started
 
-- [Configure and install](#1-configure-and-install)
-- [Submit a job](#2-submit-a-job)
-- [Monitor progress and retrieve results](#3-monitor-progress-and-retrieve-results)
-- [Cancel a job](#4-cancel-a-job)
-- [Remove a job and its artifacts](#5-remove-a-job-and-its-artifacts)
-- [Monitor and maintain the server](#6-monitor-and-maintain-the-server)
-- [Integrate applications](#7-integrate-applications)
+### Installation
 
-## 1. Configure and install
-
-### Local configuration
-
-Install Git and Python 3.11 or later on a Linux machine with systemd. The controller itself has no external Python dependencies. Install HERMINE with pip in the service user's dedicated Python virtual environment. From the project directory:
+Install Git and Python 3.11 or later on a Linux machine with systemd. As the dedicated service user, install HERMINE from PyPI in a virtual environment. The controller has no external Python dependencies.
 
 ```bash
 python3 -m venv ~/.venvs/hermine
@@ -37,9 +55,9 @@ mkdir -p -m 700 ~/.config/hermine
 mkdir -p ~/hermine-work/artifacts ~/hermine-work/models
 ```
 
-The installed controller runs independently of the project directory.
+### Local configuration
 
-Create the WebDAV jobs folder (e.g. `jobs`) on your server and create the local file `~/.config/hermine/webdav.json`:
+Create the WebDAV jobs folder (e.g. `jobs`) on your server and the local file `~/.config/hermine/webdav.json`:
 
 ```json
 {
@@ -50,22 +68,21 @@ Create the WebDAV jobs folder (e.g. `jobs`) on your server and create the local 
 }
 ```
 
-Replace the endpoint and credentials with those of your deployment. Use a separate WebDAV jobs folder and local state directory for each independent deployment to prevent duplicate execution.
+Replace the endpoint and credentials with those of your deployment. Use a separate jobs folder and persistent state directory for each independent deployment to avoid duplicate execution.
 
-Create `~/.config/hermine/environment.json` with paths and variables appropriate for your applications:
+Define local application variables in `~/.config/hermine/environment.json`:
 
 ```json
 {
     "INPUT_DIR": "/absolute/path/to/inputs",
     "ARTIFACTS_DIR": "/home/USER/hermine-work/artifacts",
-    "MODELS_DIR": "/home/USER/hermine-work/models",
-    "WORKERS": "4"
+    "MODELS_DIR": "/home/USER/hermine-work/models"
 }
 ```
 
-All values must be strings. Keep artifacts, models and persistent state separate from the installed package and its virtual environment. `ARTIFACTS_DIR` is required for managed artifact removal and `MODELS_DIR` for optional model synchronization. Use separate directories to avoid counting the same files twice in diagnostics.
+All values must be strings. Adapt the absolute paths and add application-specific variables as needed. Keep persistent state, artifacts and models separate from the installed package and its virtual environment. Use separate model and artifact directories; `ARTIFACTS_DIR` is required for managed artifact removal and `MODELS_DIR` for optional model synchronization.
 
-Approve external applications in `~/.config/hermine/repositories.json`:
+Approve applications in `~/.config/hermine/repositories.json`:
 
 ```json
 {
@@ -76,11 +93,9 @@ Approve external applications in `~/.config/hermine/repositories.json`:
 }
 ```
 
-Replace the example alias, repository and source layout with those of your application. No manual clone is required: the controller fetches the approved repository and creates a detached worktree at the requested revision. Application dependencies are installed automatically from the pinned `pyproject.toml`. The machine must have approved HTTPS access to GitHub and PyPI, including package download endpoints. See the [repository and runtime reference](src/hermine/orchestrator/README.md#approved-repositories) for details.
+Replace the alias, repository and source layout with those of your application. No manual clone is required. HERMINE fetches the approved repository and provisions dependencies from the selected revision's `pyproject.toml`. The machine needs approved HTTPS access to GitHub and PyPI, including package download endpoints. For private repositories, configure [persistent non-interactive Git authentication](src/hermine/orchestrator/README.md#private-repository-authentication) before submitting jobs.
 
-For private GitHub repositories, configure persistent, non-interactive Git authentication as the service user before submitting jobs. See [private repository authentication](src/hermine/orchestrator/README.md#private-repository-authentication) for setup instructions and a connection test. Public repositories normally require no credentials.
-
-Keep the configuration files private and owned by the service user. The environment and repository registry files are optional when their features are not needed.
+Keep configuration files private and owned by the service user. The environment and repository registry files are optional when their features are not needed.
 
 ```bash
 chmod 700 ~/.config/hermine
@@ -91,52 +106,32 @@ chmod 600 ~/.config/hermine/environment.json ~/.config/hermine/repositories.json
 
 ### Install the services
 
-As the service user, with the installed package in the desired Python environment:
+With the desired HERMINE environment activated, preview and install the orchestrator:
 
 ```bash
 hermine-configure --dry-run
 hermine-configure --start
 ```
 
-By default only the orchestrator is installed and enabled. The installer enables lingering by default (if not already enabled), so user services can run at boot and after logout. To include hourly model synchronization, use the following command. Create the WebDAV model folder (default: `models`) and place the approved model files there before enabling synchronization. The model service runs once per timer activation and exits; it is not a second permanent daemon.
+The installer enables the service and lingering by default, allowing it to run after logout and at boot. It uses the current Python interpreter, discovers optional configuration files when present and reuses identical unit files. The orchestrator creates its persistent state directory (`~/.local/state/hermine` by default).
 
-```bash
-hermine-configure --with-models --start
-```
+To install model synchronization as well, use `hermine-configure --with-models --start` instead (see [Model synchronization](#model-synchronization)). If access to the user manager or enabling lingering fails, add `--sudo` only with administrator authorization. Services still run as the dedicated user.
 
-On hosts where access to the systemd user manager or enabling lingering fails, add `--sudo` if administrator privileges have been authorized. The installer checks whether lingering is already enabled, attempts direct access first, and never runs the application services as root. If enabling lingering fails without authorization for elevated privileges, the installer stops before installing the units. Use `--no-linger` only if you intentionally want to leave lingering unchanged; without it enabled, user services may stop after logout or fail to start at boot.
+The default inbox, publication and diagnostics intervals are 60, 15 and 60 minutes respectively. They can be adjusted with `--poll-interval-s`, `--report-interval-s` and `--diagnostics-interval-s` (seconds). See `hermine-configure --help` or the [deployment reference](src/hermine/orchestrator/README.md#installer-options) for all installer settings.
 
-| Installer option | Purpose |
-| --- | --- |
-| `--start` | Start enabled units immediately; without this option they are enabled for future startup only. |
-| `--with-models` | Also install and enable the independent model service and hourly timer (off by default). |
-| `--no-linger` | Skip enabling lingering; leaves an existing lingering setting unchanged. |
-| `--sudo` | Allow privileged fallback for user-manager access and lingering if necessary. |
-| `--dry-run` | Preview generated units and commands without changing the machine. |
-| `--replace` | Replace different existing unit files, only when affected units are inactive. |
-| `--config`, `--environment`, `--repositories`, `--state-dir` | Override the local configuration files and persistent state directory. |
-| `--poll-interval-s`, `--report-interval-s`, `--diagnostics-interval-s` | Set inbox, job report and independent diagnostics publication intervals (installer defaults: 3600, 900 and 3600 seconds). |
-| `--model-interval-s` | Set model synchronization interval in whole seconds (default: 3600, hourly calendar timer; custom values wait this long after each synchronization finishes). |
-| `--remote-model-root`, `--model-sync-state-dir` | Override the model folder on WebDAV and the separate synchronization state directory when `--with-models` is used. |
+## Running experiments
 
-The installer discovers the optional environment and registry files when present, uses the installed package and current interpreter, and reuses identical unit files. The orchestrator creates the default state directory `~/.local/state/hermine` automatically. It does not stop or restart running jobs. Omitting `--with-models` leaves an already installed model timer untouched; disable it explicitly if it is no longer wanted. See `hermine-configure --help` for the available options. The same installer is available as `python -m hermine.configure`. The console commands `hermine-orchestrator`, `hermine-models` and `hermine-diagnostics` are equivalent to their respective `python -m hermine.<module>` commands.
+### Submit a job
 
-For advanced settings or manual installation, see the [orchestrator reference](src/hermine/orchestrator/README.md) and [model synchronization reference](src/hermine/models/README.md).
+Create a new uniquely named directory inside the WebDAV jobs folder. Upload the campaign file(s) first, then `job.json` last to submit the job. A job ID must contain 1–64 ASCII letters, digits, underscores or hyphens, starting with an alphanumeric character. Never edit or reuse a submitted job ID.
 
-## 2. Submit a job
-
-Create a unique subdirectory in the WebDAV jobs folder (1–64 ASCII letters, digits, underscores or hyphens, starting with an alphanumeric character). Upload the campaign file(s) first and `job.json` last. Never edit or reuse a submitted job ID.
-
-For example, with the approved application alias `example`, use the following two files. Replace the tag, module and application-specific arguments with those of your application; these placeholders are not a runnable application.
+For the approved alias `example`, a minimal submission consists of the following files. The module, tag and arguments are placeholders to replace with those of your application.
 
 `campaign.json`:
 
 ```json
 {
     "name": "Process dataset",
-    "check_interval_s": 60,
-    "report_interval_s": 900,
-    "retry_delay_s": 60,
     "max_retries": 3,
     "tasks": [
         {
@@ -162,56 +157,50 @@ For example, with the approved application alias `example`, use the following tw
 }
 ```
 
-- Set `repository` to an explicitly approved local alias, and `git_ref` to a tag or full commit SHA reachable from its approved origin, not a branch name or URL.
-- List campaign files in execution order (up to 32 distinct files, 1 MiB per JSON file); all campaigns use the same pinned revision.
-- Invoke tracked Python modules using `python` or `python3`, optionally `-u`, then `-m`. Keep task IDs and labels unique within each campaign, use distinct task output directories and supply application-specific input arguments. Campaign names and task labels may contain 1–128 printable Unicode characters on a single line; they must not be blank or contain confidential information.
-- The supervisor adds `--reuse`. Do not include `--plan` or `--overwrite` in a submitted command. `max_retries` excludes the initial attempt and can be overridden per task.
-- Command arguments support substitution of the local environment variables, plus `${JOB_ID}` and `${RESULTS_FILE}`, without shell evaluation. The resolved local variable mapping is frozen for each job and its retries.
+List campaigns and tasks in the desired execution order. Each job uses one approved repository and a tag or full commit SHA (not a branch). The controller resolves local variables and `${JOB_ID}`, prepares the corresponding code and runtime, plans the tasks and automatically adds `--reuse` to execution commands. Do not include `--plan` or `--overwrite` in a submission. Use distinct output directories per task and public names and labels that contain no confidential information. Including `${JOB_ID}` is a convenient way to separate experiments.
 
-The controller acknowledges immutable submissions and processes queued jobs sequentially. The installed controller is not modified by jobs. See the [application interface](src/hermine/orchestrator/README.md#application-interface) for task implementation requirements.
+The `max_retries` setting counts additional attempts beyond the initial attempt. A task may override the campaign's setting. See the [submission and campaign reference](src/hermine/orchestrator/README.md#job-and-campaign-configuration) for all fields and validation rules.
 
-## 3. Monitor progress and retrieve results
+### Monitor progress and retrieve results
 
-Read the following files from the job's WebDAV directory:
+Read the following files in the WebDAV job directory:
 
 | File | Purpose |
 | --- | --- |
-| `receipt.json` | Acknowledgement of the submitted job and file hashes. |
-| `status.json` | Queued/running/terminal status, repository and resolved Git commit. |
+| `receipt.json` | Acknowledgement of the submission and its file hashes. |
+| `status.json` | Queue and execution status, repository and resolved Git commit. |
 | `progress.md`, `progress.json` | Human- and machine-readable progress across campaigns. |
 | `results.json` | Optional aggregate results, published after job success. |
-| `errors.json` | Grouped diagnostics from failed preparation and task attempts, without raw logs. |
-| `remove-report.json` | Review and outcome of a removal request, if requested. |
+| `errors.json` | Grouped diagnostics from failed preparation and execution attempts, without raw logs. |
+| `remove-report.json` | Review and outcome of a removal request, when requested. |
 
-The inbox is scanned hourly and changed job reports are published every 15 minutes by default when installed with `hermine-configure`. Failed publications are retried independently of calculations. A job that has not yet been acknowledged may simply be waiting for the next inbox scan. Error reports use the same publication cycle and require no changes to application code. See the [error-reporting reference](src/hermine/orchestrator/README.md#error-reporting) for the disclosure rules.
+The inbox is scanned hourly and changed reports are published every 15 minutes by default. Allow time for the next cycle, especially for jobs submitted or completed between scans. Failed publications are retried independently of calculations.
 
-### Retrieve scientific results
+#### Retrieve scientific results
 
-The application may write an aggregate JSON object to the job-level `HERMINE_RESULTS_FILE` environment variable (also available in command arguments as `${RESULTS_FILE}`). For example, the final task can use this file to export summary statistics. Once the job succeeds, the controller validates and freezes that file, then publishes it as `results.json` in the same WebDAV job directory. Download it from there; it may appear during a later publication cycle.
+A task may write an aggregate JSON object to the job-level path provided in the `HERMINE_RESULTS_FILE` environment variable or as a substituted command argument (`${RESULTS_FILE}`). After successful execution of the entire job, HERMINE validates and freezes this file, then publishes it as `results.json`.
 
-Only data explicitly selected and authorized for export by the application should be included. Intermediate files and input data are not uploaded automatically. The default result size limit is 64 KiB; see the [orchestrator options](src/hermine/orchestrator/README.md#command-line-options) to change it (maximum 1 MiB). A missing or invalid result export does not imply scientific failure.
+Export only explicitly authorized information. Input data and intermediate artifacts are not uploaded automatically. A missing or invalid export does not imply scientific failure. The default result size limit is 64 KiB; see the [result export reference](src/hermine/orchestrator/README.md#result-export-validation) for details.
+
+#### Troubleshoot a job
+
+When preparation or execution fails, HERMINE reports recognized exception types, source locations and other limited diagnostics in `errors.json` without changes to application code. The report can contain failures from earlier attempts even if a retry succeeds. Read the local logs for the complete error if needed. See [Error reporting](src/hermine/orchestrator/README.md#error-reporting) for what may be published.
 
 Deleting a remote job folder suspends publication after the next successful listing; it does not cancel the job or erase history. Restoring the original submission resumes publication.
 
-## 4. Cancel a job
+### Cancel a job
 
-Upload a file named `cancel.json` containing an empty JSON object to the job's WebDAV directory:
+Upload `cancel.json` containing an empty JSON object (`{}`) to the WebDAV job directory. Cancellation is checked during the publication cycle, at most once every 15 minutes and only for the active job. A queued job with such a file can be cancelled once it starts.
 
-```json
-{}
-```
+Wait for `status.json` to report `cancelled`. Cancellation is terminal, but does not delete artifacts. To resume calculations using valid previous outputs, submit a new job ID with appropriate output paths and a compatible reuse plan. Do not edit the original submission.
 
-The controller checks for cancellation only for the active job, at most once every 15 minutes, during its publication cycle. A queued job with a cancellation file present can be cancelled after it starts. Wait for `status.json` to report `cancelled`: the next job does not start until cancellation is complete and the previous job's processes and attempt locks are no longer active.
-
-Cancellation is terminal but does not delete artifacts. To resume calculations using valid existing outputs, submit a new job ID with the appropriate reuse plan. Do not edit the old submission.
-
-## 5. Remove a job and its artifacts
+### Remove a job and its artifacts
 
 Removal is a separate, two-step operation for terminal jobs (`success`, `failed`, `rejected`, `interrupted` or `cancelled`). It is never automatic.
 
 1. Keep the original job directory and upload `remove-request.json` containing `{}`.
 2. Wait for `remove-report.json` during the ordinary inbox scan (hourly by default).
-3. Review the report. Only `status: "ready"` permits confirmation; check the listed artifact roots relative to `ARTIFACTS_DIR`, estimated allocated size and confirmation ID.
+3. Review its status, listed artifact roots, estimated allocated size and confirmation ID. Only `status: "ready"` permits confirmation.
 4. Upload `remove.json` containing the exact ID returned in the report:
 
    ```json
@@ -220,39 +209,44 @@ Removal is a separate, two-step operation for terminal jobs (`success`, `failed`
 
 5. Wait for the next eligible inbox scan and verify the final status and report.
 
-Only proven job-owned artifact roots under the configured `ARTIFACTS_DIR` are eligible. Shared, reused, manually produced or otherwise unproven outputs, protected paths and mounted subtrees are not deleted. The report is revalidated before deletion; a changed inventory requires a new confirmation. Verify that no outside process uses the candidate directories: the controller cannot infer dependencies in unrelated applications. Removal waits until the executor is idle (a disk-blocked preparing job does not prevent it).
+HERMINE removes only proven job-owned artifacts under `ARTIFACTS_DIR`. Shared, reused, unrelated or otherwise unproven outputs are not removed. Verify that no outside process uses the candidate directories. A change in the validated inventory requires a new confirmation. Removal waits until the executor is idle (a disk-blocked preparing job does not prevent it). See [Removal safety](src/hermine/orchestrator/README.md#removal-safety) for nested output roots, protected paths and recovery behavior.
 
-On completion, the detailed local job metadata and eligible artifacts are deleted. A permanent minimal `removed` record prevents resubmission of the job ID. After final report acknowledgement, the controller no longer accesses that individual WebDAV directory. The remote reports are retained; remove the WebDAV directory yourself after verifying the final report. See the [removal safety reference](src/hermine/orchestrator/README.md#removal-safety) for additional safeguards and recovery behavior.
+After removal, a minimal local record prevents reuse of the job ID. The orchestrator stops accessing that individual remote job directory after acknowledging the final reports. You can then remove the remote folder yourself.
 
-## 6. Monitor and maintain the server
+## Server management
 
-### Server diagnostics and disk protection
+### Diagnostics and disk protection
 
-The WebDAV jobs folder itself contains `diagnostics.json`, with server uptime, CPU, RAM, swap, NVIDIA GPU and filesystem usage, plus allocated sizes of configured model and artifact directories. It is refreshed hourly by default, even while the executor is idle, on its own configurable schedule (`--diagnostics-interval-s`). No local paths, filenames or device names are published in this report.
+The WebDAV jobs folder contains `diagnostics.json`, with server uptime, CPU, RAM, swap, NVIDIA GPU and filesystem usage, plus allocated sizes of configured model and artifact directories. It is refreshed hourly by default, on its own schedule even when no job is active. No local paths, filenames or device names are published.
 
-For a fresh local measurement:
+The orchestrator also checks disk space locally before and during jobs. By default, block or inode usage reaching 90%, free space below 1 GiB or an inaccessible monitored filesystem blocks startup or cancels an active job. No artifacts are deleted automatically. See [Disk protection](src/hermine/orchestrator/README.md#disk-protection) to tune thresholds and understand the limits.
 
-```bash
-python -m hermine.diagnostics --directory Artifacts ~/hermine-work/artifacts \
-    --directory Models ~/hermine-work/models
-```
+### Model synchronization
 
-The controller also checks local storage before and during scientific jobs. By default, block or inode usage reaching 90%, free space below 1 GiB, or an inaccessible monitored filesystem blocks startup or cancels an active job. No artifacts are automatically deleted. See the [disk protection reference](src/hermine/orchestrator/README.md#disk-protection) to tune thresholds and understand the limits.
-
-### Manage and upgrade the services
+An optional independent service downloads missing model files from WebDAV into `MODELS_DIR`, without overwriting existing files. Create the remote model folder (default: `models`) and populate it with the approved files before enabling synchronization:
 
 ```bash
-systemctl --user status hermine-orchestrator
-journalctl --user -u hermine-orchestrator -f
+hermine-configure --with-models --start
 ```
 
-Finish active jobs before stopping or upgrading the orchestrator. Preserve its state directory and local configuration. Stop the optional model timer and let any synchronization finish before updating its service. After installing the new package version in the same service environment, run `hermine-configure --replace --start`, retaining the previous options (including `--with-models` when needed). The installer requires affected units to be inactive before replacement.
+The systemd user timer runs hourly by default, including while no scientific job is active. Configure a different source folder or timer interval with `--remote-model-root` and `--model-interval-s`. Synchronization reports its outcome as `status.json` in the remote model folder. See the [model synchronization reference](src/hermine/models/README.md) for standalone use, status and manual installation.
 
-The [orchestrator reference](src/hermine/orchestrator/README.md#manage-the-service) documents service management and recovery; the [model reference](src/hermine/models/README.md#manage-the-timer) documents synchronization status and timer management.
+### Service management
 
-## 7. Integrate applications
+```bash
+systemctl --user status hermine-orchestrator.service
+journalctl --user -u hermine-orchestrator.service -f
+```
 
-Applications are responsible for declaring their processing units, validating and reusing outputs, and reporting progress. [MARMOTTA](https://github.com/gwenole-quellec/marmotta) is an optional task execution library implementing this interface; the controller does not depend on it. See the [application interface and runtime reference](src/hermine/orchestrator/README.md#application-interface) for the full protocol.
+Finish active jobs before stopping or upgrading the orchestrator. Preserve its state and configuration; stop the optional model timer and let synchronization finish before updating its service. After installing the new HERMINE version in the same service environment, run `hermine-configure --replace --start`, retaining the previous options (including `--with-models` if needed). The installer requires affected units to be inactive before replacement.
+
+See [Manage the service](src/hermine/orchestrator/README.md#manage-the-service) and [Manage the timer](src/hermine/models/README.md#manage-the-timer) for service management, recovery and authorized systemd user-manager fallback.
+
+## Integrating applications
+
+Applications declare units, implement the computation, validate and reuse outputs, and maintain persistent unit state and progress. HERMINE validates their plans and supervises the command and reporting protocol without importing application code into the controller.
+
+[MARMOTTA](https://github.com/gwenole-quellec/marmotta) is an optional task execution library implementing this protocol. It handles unit declarations, signatures, state, reuse, parallel execution and progress, allowing applications to focus on their processing logic. See the [application interface](src/hermine/orchestrator/README.md#application-interface) and [runtime requirements](src/hermine/orchestrator/README.md#python-runtime-and-reproducibility) to integrate an application with or without MARMOTTA.
 
 ## Development and tests
 

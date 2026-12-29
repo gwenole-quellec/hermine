@@ -1,4 +1,5 @@
 """Offline diagnostic tests: no scientific dependencies or private data."""
+
 import json
 import os
 from pathlib import Path
