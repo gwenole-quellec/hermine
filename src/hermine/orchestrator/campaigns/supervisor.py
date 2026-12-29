@@ -23,6 +23,10 @@ from hermine.orchestrator.campaigns.reporting import (
     markdown_text, render_markdown
 )
 from hermine.orchestrator.paths import CONTROLLER
+from hermine.orchestrator.jobs.outputs import planned_output, plan_outputs, validate_unit_outputs
+from hermine.orchestrator.jobs.errors import (
+    error_entry, exception_entry, extract_errors, log_errors, record, record_event,
+)
 from hermine.common.signatures import canonical_json, code_signature
 from hermine.common.validation import valid_id, valid_public_label
 from hermine.common.state import (
@@ -47,6 +51,19 @@ CAMPAIGN_FIELDS = set(CAMPAIGN_DEFAULTS) | {"name", "tasks"}
 
 class CampaignError(RuntimeError):
     """An invalid campaign or a conflicting persisted plan."""
+
+    def __init__(self, message, *, task=None, diagnostics=None):
+        super().__init__(message)
+        self.task = task
+        self.diagnostics = diagnostics
+
+
+def record_campaign_error(root, error, task=None):
+    task = getattr(error, 'task', None) or task
+    entries = getattr(error, 'diagnostics', None)
+    if not entries:
+        entries = [exception_entry(error, task)]
+    record_event(root / 'errors', entries)
 
 
 def log(message):
@@ -156,10 +173,20 @@ def describe(task, timeout, checkout, source_root, python):
         )
 
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise CampaignError(f"Cannot plan {task['id']}: {error}") from error
+        raise CampaignError(f"Cannot plan {task['id']}: {error}", task=task['id'],
+                            diagnostics=[exception_entry(error, task['id'])]) from error
 
     if result.returncode != 0:
-        raise CampaignError(f"Planning failed for {task['id']} (exit {result.returncode}): {result.stderr[-4000:]}")
+        # The subprocess output is private; only the structured diagnostics
+        # can leave the machine. Preserve the existing local failure message.
+        try:
+            diagnostics = extract_errors(result.stderr[-16 * 1024 * 1024:].splitlines(),
+                                         checkout, task['id'])
+        except Exception:
+            diagnostics = []
+        raise CampaignError(f"Planning failed for {task['id']} (exit {result.returncode}): {result.stderr[-4000:]}",
+                            task=task['id'],
+                            diagnostics=diagnostics or [error_entry(task=task['id'])])
 
     try:
 
@@ -171,10 +198,8 @@ def describe(task, timeout, checkout, source_root, python):
         if type(plan["n_units"]) is not int or plan["n_units"] < 1 or plan["n_units"] != len(plan["units"]):
             raise ValueError("Invalid unit count")
 
-        root = Path(plan["output_root"])
-
-        if not root.is_absolute() or root != root.resolve():
-            raise ValueError("Invalid output root")
+        root = planned_output(task["command"], plan)
+        validate_unit_outputs(root, plan)
 
         if len({unit["id"] for unit in plan["units"]}) != plan["n_units"]:
             raise ValueError("Duplicate unit IDs")
@@ -188,7 +213,8 @@ def describe(task, timeout, checkout, source_root, python):
         return {"plan": plan, "code": code_signature(plan["code_files"])}
 
     except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
-        raise CampaignError(f"Invalid plan for {task['id']}: {error}") from error
+        raise CampaignError(f"Invalid plan for {task['id']}: {error}", task=task['id'],
+                            diagnostics=[exception_entry(error, task['id'])]) from error
 
 
 def make_plan(config, root, checkout, source_root, python):
@@ -202,7 +228,7 @@ def make_plan(config, root, checkout, source_root, python):
         output = Path(entry["plan"]["output_root"])
 
         if overlaps(output, root) or any(overlaps(output, other) for other in roots):
-            raise CampaignError("Campaign and scientific task output roots must be disjoint")
+            raise CampaignError("Campaign and scientific task output roots must be disjoint", task=task["id"])
 
         roots.append(output)
         plans.append(entry)
@@ -289,10 +315,16 @@ def attempt_worker(directory, fd):
 
             code = child.wait()
 
-        except (FileNotFoundError, PermissionError, VersionError):
+        except (FileNotFoundError, PermissionError, VersionError) as error:
             code = 2
-        except OSError:
+            record(directory / "errors.json", [exception_entry(error, directory.parent.name)])
+        except OSError as error:
             code = 1
+            record(directory / "errors.json", [exception_entry(error, directory.parent.name)])
+        else:
+            if code not in (0, 3, 130, -signal.SIGINT, -signal.SIGTERM):
+                record(directory / "errors.json",
+                       log_errors(directory / "worker.log", Path(spec["cwd"]), directory.parent.name))
 
         write_json_atomic(directory / "exit.json", {
             "exit_code": code, "finished_at": utc_now()
@@ -332,6 +364,13 @@ class Campaign:
                     or canonical_json(self.frozen.get("configuration")) != canonical_json(config)
                     or self.frozen.get("runtime") != runtime):
                 raise CampaignError("Campaign configuration changed; use a new campaign directory")
+
+            # Revalidate the authoritative plan before observing or launching work.
+            planned = plan_outputs([t["command"] for t in config["tasks"]], self.frozen)
+            if any(overlaps(path, root) for path in planned):
+                raise CampaignError("Campaign and scientific task output roots must be disjoint")
+            for path, entry in zip(planned, self.frozen["plans"]):
+                validate_unit_outputs(path, entry["plan"])
 
         else:
 
@@ -379,6 +418,7 @@ class Campaign:
 
         except (CampaignError, StateError) as error:
             log(f"{task['id']}: {error}")
+            record_campaign_error(self.root, error, task["id"])
             row.update(status="configuration_error", last_exit_code=2)
             self.save()
             return
@@ -418,7 +458,8 @@ class Campaign:
                     )
                     self.children.append(child)
 
-                except OSError:
+                except OSError as error:
+                    record(directory / "errors.json", [exception_entry(error, task["id"])])
                     write_json_atomic(directory / "exit.json", {"exit_code": 1, "finished_at": utc_now()})
 
             log(f"{task['id']}: attempt {row['attempts']} launched")
@@ -484,6 +525,7 @@ class Campaign:
 
         if code == 0 and not self.confirmed_success(index):
             log(f"{task['id']}: exit 0 without a matching successful execution manifest")
+            record(directory / "errors.json", [error_entry(task=task["id"])])
             code = 2
 
         row.update(active_attempt=None, last_exit_code=code, next_attempt_at=None)
@@ -654,11 +696,11 @@ class Campaign:
 def run_campaign(config_path, root, checkout, source_root, python_runtime):
     """Run or resume a campaign for the selected pinned checkout."""
 
+    root = root.expanduser().resolve()
     try:
 
         verify_runtime(python_runtime)
         config = load_config(config_path, python_runtime["python"])
-        root = root.expanduser().resolve()
 
         with task_lock(root):
 
@@ -673,5 +715,6 @@ def run_campaign(config_path, root, checkout, source_root, python_runtime):
     except KeyboardInterrupt:
         return 130
     except (CampaignError, StateError, ValueError, TypeError, KeyError, OSError, RuntimeError) as error:
+        record_campaign_error(root, error)
         print(f"Campaign error: {error}", file=sys.stderr, flush=True)
         return 2

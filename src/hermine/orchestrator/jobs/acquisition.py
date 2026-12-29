@@ -4,11 +4,9 @@ The cache is an optimization, not authority to execute or delete artifacts.
 Local receipts and input hashes are verified before using cached ETags.
 """
 
-import re
-
 from hermine.common.state import StateError, sync_directory, task_lock, write_json_atomic
 from hermine.common.validation import valid_id
-from hermine.common.webdav import WebDAVError
+from hermine.common.webdav import WebDAVError, strong_etag
 from hermine.orchestrator.jobs.inbox import (
     MAX_JSON_BYTES, InvalidJob, json_object, private_directory, snapshot,
 )
@@ -16,11 +14,6 @@ from hermine.orchestrator.jobs.queue import read_private, read_snapshot
 
 
 CACHE = '.webdav-acquisition.json'
-STRONG_ETAG = re.compile(r'"[\x21\x23-\x7e\x80-\xff]*"')
-
-
-def strong_etag(tag):
-    return isinstance(tag, str) and len(tag) <= 1024 and STRONG_ETAG.fullmatch(tag) is not None
 
 
 def input_etags(files, names):

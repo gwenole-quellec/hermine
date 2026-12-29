@@ -1,1 +1,1 @@
-"""Scientific campaign supervision and progress reporting."""
+"""HERMINE orchestration: scientific campaign supervision and progress reporting."""

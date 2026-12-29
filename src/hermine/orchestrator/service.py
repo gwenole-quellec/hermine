@@ -13,7 +13,8 @@ from hermine.common.webdav import WebDAVError, load_webdav_config, publish_files
 from hermine.diagnostics.snapshot import collect_snapshot
 from hermine.orchestrator.jobs.acquisition import scan
 from hermine.orchestrator.jobs.control import CANCEL_INTERVAL_S
-from hermine.orchestrator.jobs.environment import load_environment
+from hermine.common.configuration import load_environment
+from hermine.orchestrator.jobs.errors import job_errors
 from hermine.orchestrator.jobs.execution import (child_env, job_disk_violation, persisted_outputs,
                                          progress_markdown)
 from hermine.orchestrator.jobs.inbox import InvalidJob, JobInbox, json_object, private_directory
@@ -231,6 +232,7 @@ class Service:
         if self.publication_generations.get(job) is not generation:
             self.sent.pop((job, 'status'), None)
             self.sent.pop((job, 'progress'), None)
+            self.sent.pop((job, 'errors'), None)
             self.results.discard(job)
             self.publication_generations[job] = generation
         try:
@@ -260,6 +262,18 @@ class Service:
             print(f'{job}: progress publication unavailable ({error})', flush=True)
         except (StateError, OSError, ValueError, KeyError, TypeError):
             print(f'{job}: progress publication unavailable', flush=True)
+        try:
+            report = job_errors(self.runs / job, row)
+            if report is not None:
+                data = (json.dumps(report, indent=4, ensure_ascii=False) + '\n').encode('utf-8')
+                target = dict(self.config, report_root=self.config['report_root'] + '/' + job)
+                self.send_changed((job, 'errors'), data,
+                                  lambda: publish_files([('errors.json', data, 'application/json')],
+                                                        **target, timeout_s=self.args.timeout_s))
+        except Exception as error:
+            # Optional error reporting is independent of scientific state
+            # and the publication of status, progress and results.
+            print(f'{job}: error publication unavailable ({type(error).__name__})', flush=True)
         if row['status'] == 'success' and job not in self.results:
             root = self.runs / job
             # The executor freezes the export before committing success.
@@ -282,13 +296,11 @@ class Service:
         job = row['job_id']
         key = (job, row.get('git_commit'))
         if self.disk_paths is None or self.disk_paths[0] != key:
-            try:
-                outputs = persisted_outputs(self.runs / job, row)
-                self.disk_paths = (key, outputs)
-            except (StateError, InvalidJob, OSError, ValueError, KeyError, TypeError):
-                outputs = None
-        else:
-            outputs = self.disk_paths[1]
+            self.disk_paths = (key, {})
+        try:
+            outputs = persisted_outputs(self.runs / job, row, self.disk_paths[1])
+        except (StateError, InvalidJob, OSError, ValueError, KeyError, TypeError):
+            outputs = None
         violation = job_disk_violation(self.args, self.root, outputs)
         if violation is not None:
             try:

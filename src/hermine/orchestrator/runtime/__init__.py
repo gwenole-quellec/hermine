@@ -1,1 +1,1 @@
-"""Pinned repositories and scientific Python environments."""
+"""HERMINE orchestration: pinned repositories and scientific Python environments."""

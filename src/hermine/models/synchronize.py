@@ -1,44 +1,30 @@
 """Synchronize missing model files from a WebDAV server to a local directory."""
 
-import base64
 import json
 import os
 import shutil
 import socket
 import tempfile
-import xml.etree.ElementTree as ET
 
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
-from urllib.request import Request, build_opener
+from urllib.parse import quote
 
 from hermine.common.state import utc_now, write_text_atomic
 from hermine.common.webdav import (
-    publish_files,
-    _remote_folder,
-    _NoRedirect,
+    MAX_LIST_BYTES, WebDAVClient, WebDAVError, parse_listing,
+    propfind_body, publish_files, read_bounded, strong_etag,
 )
-
-
-DAV = "{DAV:}"
 CHUNK_SIZE = 8 * 1024 * 1024
 REPORT_NAME = "status.json"
 
 
-class ModelSync:
+class ModelSync(WebDAVClient):
 
     def __init__(self, config, remote_root, destination, dry_run=False):
 
-        self.base = _remote_folder(config["url"], remote_root)
+        super().__init__(config, remote_root, 120)
         self.destination = Path(destination).expanduser().absolute()
         self.dry_run = dry_run
-        self.opener = build_opener(_NoRedirect())
-
-        token = base64.b64encode(
-            f'{config["username"]}:{config["password"]}'.encode()
-        ).decode("ascii")
-
-        self.headers = {"Authorization": f"Basic {token}"}
         self.counts = {
             "downloaded": 0,
             "existing": 0,
@@ -49,87 +35,17 @@ class ModelSync:
         self.errors = []
         self.warnings = []
 
-    def request(self, method, url, headers=None, data=None):
-
-        request = Request(
-            url,
-            method=method,
-            headers={**self.headers, **(headers or {})},
-            data=data,
-        )
-
-        return self.opener.open(request, timeout=120)
-
     def list_directory(self, url):
-
-        body = b"""<?xml version="1.0"?>
-<d:propfind xmlns:d="DAV:">
-    <d:prop>
-        <d:resourcetype/>
-        <d:getcontentlength/>
-        <d:getetag/>
-    </d:prop>
-</d:propfind>"""
-
         with self.request(
-            "PROPFIND",
-            url,
+            "PROPFIND", url,
             headers={"Depth": "1", "Content-Type": "application/xml"},
-            data=body,
+            data=propfind_body(etags=True, sizes=True),
         ) as response:
-            root = ET.fromstring(response.read())
-
-        parent = unquote(urlsplit(url).path).rstrip("/")
-        origin = urlsplit(url)
-
-        for item in root.findall(f"{DAV}response"):
-
-            href = item.findtext(f"{DAV}href")
-            if not href:
-                continue
-
-            parts = urlsplit(href)
-            if parts.netloc and (
-                parts.netloc != origin.netloc or parts.scheme != origin.scheme
-            ):
-                raise ValueError("Unexpected WebDAV origin")
-
-            path = unquote(parts.path).rstrip("/")
-            if path == parent:
-                continue
-            if not path.startswith(parent + "/"):
-                raise ValueError("Unexpected WebDAV path")
-
-            name = path[len(parent) + 1:]
-            if (
-                not name or name in {".", ".."} or "/" in name or "\\" in name
-                or any(ord(c) < 32 or ord(c) == 127 for c in name)
-            ):
-                raise ValueError("Invalid remote filename")
-
-            properties = {}
-            for propstat in item.findall(f"{DAV}propstat"):
-                status = propstat.findtext(f"{DAV}status", "")
-                if status.split()[1:2] != ["200"]:
-                    continue
-                prop = propstat.find(f"{DAV}prop")
-                if prop is not None:
-                    properties.update({p.tag: p for p in prop})
-
-            resource = properties.get(f"{DAV}resourcetype")
-            if resource is None:
-                raise ValueError("Missing WebDAV resource type")
-
-            is_directory = resource.find(f"{DAV}collection") is not None
-            size = properties.get(f"{DAV}getcontentlength")
-            etag = properties.get(f"{DAV}getetag")
-
-            yield (
-                name,
-                is_directory,
-                int(size.text) if size is not None else None,
-                etag.text if etag is not None else None,
-            )
+            if response.status != 207:
+                raise WebDAVError("WebDAV PROPFIND: unexpected HTTP status")
+            raw = read_bounded(response, MAX_LIST_BYTES)
+        for name, (collection, tag, size) in parse_listing(raw, url, sizes=True, strict_paths=True).items():
+            yield name, collection, size, tag
 
     def check_local_path(self, path):
 
@@ -164,7 +80,7 @@ class ModelSync:
 
         if size is None or size < 0:
             raise ValueError("Missing remote file size")
-        if not etag or etag.startswith("W/"):
+        if not strong_etag(etag):
             raise ValueError("Missing strong remote ETag")
 
         if self.dry_run:

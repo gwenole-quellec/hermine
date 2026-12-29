@@ -7,19 +7,19 @@ import subprocess
 import sys
 import time
 import uuid
-from pathlib import Path
 
 from hermine.orchestrator.campaigns.reporting import markdown_text
 from hermine.orchestrator.campaigns.supervisor import CAMPAIGN_FIELDS, acquire, busy
 from hermine.orchestrator.jobs.control import PROCESS_TOKEN, stop_processes
+from hermine.orchestrator.jobs.errors import exception_entry, record, record_preparation
+from hermine.orchestrator.jobs.outputs import canonical_output, output_directory, plan_outputs
 from hermine.orchestrator.runtime.dependencies import (
     PROJECT_FILENAME, DependencyError, ProvisioningError,
     ensure_environment,
 )
-from hermine.orchestrator.jobs.environment import (
-    expand_argument,
-    frozen_environment, load_environment
-)
+from hermine.common.configuration import load_environment
+from hermine.orchestrator.jobs.commands import ExecutionError, command_key, resolve_command
+from hermine.orchestrator.jobs.environment import frozen_environment
 from hermine.orchestrator.jobs.inbox import MAX_JSON_BYTES, InvalidJob, json_object, manifest, private_directory
 from hermine.orchestrator.jobs.queue import (MAX_PREPARATION_FAILURES, JobQueue, locked_queue,
                                      read_private, read_snapshot)
@@ -38,25 +38,6 @@ from hermine.common.validation import valid_public_label
 
 
 MAX_SUPERVISOR_RESTARTS = 3
-
-
-class ExecutionError(StateError):
-    """An invalid local execution state or campaign."""
-
-
-def command_key(command):
-    if (not isinstance(command, list) or not all(isinstance(x, str) and x and '\0' not in x for x in command)
-            or not command or command[0] not in ('python', 'python3')):
-        raise ExecutionError('Only Python module commands are supported')
-    args = command[1:]
-    if args[:1] == ['-u']:
-        args = args[1:]
-    if (len(args) < 2 or args[0] != '-m'
-            or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*', args[1])):
-        raise ExecutionError('Only Python module commands are supported')
-    if any(x.split('=', 1)[0] in ('--plan', '--overwrite', '--') for x in args[2:]):
-        raise ExecutionError('Unsafe task execution mode')
-    return ('python', '-u', *[x for x in args if x != '--reuse'])
 
 
 def validate_module(module, versions, checkout, commit):
@@ -89,38 +70,47 @@ def validate_module(module, versions, checkout, commit):
         raise ExecutionError('Task module is not a tracked entry point in the selected repository')
 
 
-def output_directory(command):
-    args = command[4:]
-    output = []
-    for i, value in enumerate(args):
-        if value == '--output' and i + 1 < len(args):
-            output.append(args[i + 1])
-        elif value.startswith('--output='):
-            output.append(value.split('=', 1)[1])
-    if len(output) != 1:
-        raise ExecutionError('Expected exactly one explicit output directory')
-    path = Path(output[0])
-    if not path.is_absolute() or path != path.resolve() or path == Path('/'):
-        raise ExecutionError('Output must be an absolute canonical local path')
-    return path
-
-
 def campaign_outputs(campaigns):
     return tuple(output_directory(task['command']) for _, config in campaigns
                  for task in config['tasks'])
 
 
-def persisted_outputs(root, row):
-    """Read only normalized local campaign commands, never remote paths."""
+def persisted_outputs(root, row, plan_cache=None):
+    """Monitor commanded and frozen planned roots, including newly made plans.
+
+    Reuse the derived roots while an immutable plan file has the same metadata;
+    do not reread large scientific manifests on every disk-protection cycle.
+    """
     state = read_json(root / 'execution.json')
     if (state.get('job_id') != row['job_id'] or state.get('git_commit') != row['git_commit']
-            or state.get('version') != 1):
+            or state.get('repository') != row['repository'] or state.get('version') != 1):
         raise ExecutionError('Invalid persisted execution identity')
-    campaigns = []
+    cache = {} if plan_cache is None else plan_cache
+    outputs = []
     for i, campaign in enumerate(state['campaigns'], 1):
-        path = root / f'campaign-{i:03d}' / 'campaign.json'
-        campaigns.append((campaign['name'], json_object(read_private(path, MAX_JSON_BYTES))))
-    return campaign_outputs(campaigns)
+        directory = root / f'campaign-{i:03d}'
+        config = json_object(read_private(directory / 'campaign.json', MAX_JSON_BYTES))
+        commands = tuple(command_key(task['command']) for task in config['tasks'])
+        outputs.extend(output_directory(cmd) for cmd in commands)
+        path = directory / 'run' / 'campaign_plan.json'
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if (path in cache or campaign['status'] == 'success'
+                    or (directory / 'run' / 'campaign_state.json').exists()):
+                raise ExecutionError('Frozen campaign plan disappeared')
+            continue  # Campaign not yet planned.
+        key = (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+               info.st_mtime_ns, info.st_ctime_ns, commands)
+        if path not in cache or cache[path][0] != key:
+            frozen = json_object(read_private(path, 256 * MAX_JSON_BYTES))
+            planned = plan_outputs(commands, frozen)
+            if path in cache and planned != cache[path][1]:
+                raise ExecutionError('Frozen campaign output roots changed')
+            cache[path] = (key, planned)
+        for output in cache[path][1]:
+            outputs.append(canonical_output(output))
+    return tuple(dict.fromkeys(outputs))
 
 
 def job_disk_violation(args, state, outputs):
@@ -149,11 +139,12 @@ def approved_campaigns(snapshot, row, versions, checkout, commit, protected, res
                 raise ExecutionError('Invalid task')
             if not valid_public_label(task.get('label')):
                 raise ExecutionError('Invalid public task label: expected 1–128 printable characters')
-            command = command_key(task.get('command'))
+            command = resolve_command(task.get('command'), defaults)
             validate_module(command[3], versions, checkout, commit)
-            args = tuple(expand_argument(value, defaults) for value in command[4:])
-            command = command_key(list((*command[:4], *args)))
-            path = output_directory(command)
+            try:
+                path = output_directory(command)
+            except ValueError as error:
+                raise ExecutionError(str(error)) from error
             if any(overlaps(path, other) for other in (*protected, *outputs)):
                 raise ExecutionError('Output overlaps control files or another task output')
             outputs.append(path)
@@ -180,6 +171,7 @@ def worker(directory, fd):
             code = child.wait()
         except (OSError, StateError, ValueError, KeyError, TypeError) as error:
             print(f'Campaign launch unavailable: {error}', flush=True)
+            record(directory / 'errors.json', [exception_entry(error)])
             code = 2
         write_json_atomic(directory / 'exit.json', {'exit_code': code, 'finished_at': utc_now()})
     finally:
@@ -259,7 +251,8 @@ class Execution:
                                              stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
                                              start_new_session=True, pass_fds=(fd,))
                     self.children.append(child)
-                except OSError:
+                except OSError as error:
+                    record(attempt / 'errors.json', [exception_entry(error)])
                     write_json_atomic(attempt / 'exit.json', dict(exit_code=2, finished_at=utc_now()))
             print(f"{self.job}: campaign {i+1}, supervisor attempt {row['attempts']}", flush=True)
         finally:
@@ -486,6 +479,7 @@ def run(args):
     if environment_path:
         protected.append(environment_path.expanduser().resolve())
     with task_lock(runs):
+        plan_cache = {}
         local_queue = JobQueue(queue_root)
         active = local_queue.active()
         candidate = active or next(iter(local_queue.waiting()), None)
@@ -495,7 +489,7 @@ def run(args):
                 if 'cancel_requested_at' in candidate:
                     return cancel_run(queue_root, runs / job, job)
                 try:
-                    outputs = persisted_outputs(runs / job, candidate)
+                    outputs = persisted_outputs(runs / job, candidate, plan_cache)
                 except (StateError, InvalidJob, OSError, ValueError, KeyError, TypeError):
                     outputs = None  # Fail closed if normalized outputs cannot be verified.
                 violation = job_disk_violation(args, state, outputs)
@@ -510,11 +504,15 @@ def run(args):
             if row is None or row['status'] == 'preparing':
                 try:
                     prepared = prepare(queue, spool, registry)
-                except UnapprovedRef:
-                    raise  # prepare already persisted a permanent rejection.
-                except VersionError:
+                except UnapprovedRef as error:
+                    # prepare already persisted a permanent rejection.
+                    if candidate is not None:
+                        record_preparation(runs / candidate['job_id'], error)
+                    raise
+                except VersionError as error:
                     active = queue.active()
                     if active is not None and active['status'] == 'preparing':
+                        record_preparation(runs / active['job_id'], error)
                         failures = queue.preparation_failed(active['job_id'])
                         print(f"{active['job_id']}: Git preparation failure {failures}/{MAX_PREPARATION_FAILURES}", flush=True)
                     raise
@@ -554,14 +552,16 @@ def run(args):
                 repository=row['repository'],
                 source_root=versions.source_root,
             )
-        except (ProvisioningError, PythonRuntimeError, VersionError):
+        except (ProvisioningError, PythonRuntimeError, VersionError) as error:
             if row['status'] == 'preparing':
+                record_preparation(runs / job, error)
                 with locked_queue(queue_root) as queue:
                     failures = queue.preparation_failed(job)
                 print(f'{job}: preparation failure {failures}/{MAX_PREPARATION_FAILURES}', flush=True)
             raise
-        except (ExecutionError, InvalidJob, ValueError):
+        except (ExecutionError, InvalidJob, ValueError) as error:
             if row['status'] == 'preparing':
+                record_preparation(runs / job, error)
                 with locked_queue(queue_root) as queue:
                     queue.transition(job, 'rejected', expected='preparing')
             raise
@@ -580,7 +580,11 @@ def run(args):
         while not paused:
             if cancellation_requested(queue_root, job):
                 return cancel_run(queue_root, execution.root, job, children=execution.children)
-            violation = job_disk_violation(args, state, outputs)
+            try:
+                monitored = persisted_outputs(execution.root, row, plan_cache)
+            except (StateError, InvalidJob, OSError, ValueError, KeyError, TypeError):
+                monitored = None  # Fail closed if normalized or frozen paths cannot be verified.
+            violation = job_disk_violation(args, state, monitored)
             if violation is not None:
                 return cancel_for_disk(queue_root, execution.root, job, violation, children=execution.children)
             status = execution.step()

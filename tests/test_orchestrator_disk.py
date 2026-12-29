@@ -10,7 +10,7 @@ from test_application_fixture import fixture_runtime, pinned_application
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hermine.common.state import read_json
+from hermine.common.state import read_json, write_json_atomic
 from hermine.orchestrator.jobs import control
 from hermine.orchestrator.jobs.execution import run
 from hermine.orchestrator.jobs.inbox import private_directory, snapshot
@@ -144,12 +144,49 @@ class DiskTests(unittest.TestCase):
             service.protect_running_job(row)
             self.assertEqual(monitor.call_count, 1)
 
+    def test_service_detects_new_frozen_root_without_reloading_unchanged_plan(self):
+        state, boundary = self.root / 'state', self.root / 'output'
+        nested = boundary / 'qualification'
+        queue_dir = self.seed(state, 'a' * 40, output=boundary)
+        with locked_queue(queue_dir) as queue:
+            queue.transition('job', 'running', expected='preparing')
+        row = JobQueue(queue_dir).rows['job']
+        run = state / 'runs/job'
+        campaign = run / 'campaign-001'
+        config = read_json(state / 'inbox/job/campaign.json')
+        write_json_atomic(run / 'execution.json', dict(
+            version=1, job_id='job', repository='application', git_commit='a' * 40,
+            campaigns=[dict(name='campaign.json', status='running')]))
+        write_json_atomic(campaign / 'campaign.json', config)
+        service = Service.__new__(Service)
+        service.root, service.runs, service.queue = state, state / 'runs', queue_dir
+        service.disk_paths = None
+        service.args = SimpleNamespace(disk_max_used_percent=90., disk_min_free_gib=1.)
+        with patch('hermine.orchestrator.resources.os.statvfs', return_value=HEALTHY):
+            self.assertIsNone(service.protect_running_job(row))
+            # The campaign is planned after the service's first safety check.
+            path = campaign / 'run/campaign_plan.json'
+            write_json_atomic(path, dict(version=1, configuration=config,
+                                          plans=[{'plan': {'output_root': str(nested)}}]))
+            from hermine.orchestrator.jobs import execution
+            with patch.object(execution, 'read_private', wraps=execution.read_private) as reader:
+                self.assertIsNone(service.protect_running_job(row))
+                self.assertIsNone(service.protect_running_job(row))
+                self.assertEqual(sum(call.args[0] == path for call in reader.call_args_list), 1)
+        with patch('hermine.orchestrator.resources.os.statvfs',
+                   side_effect=lambda path: FULL if Path(path) == nested else HEALTHY):
+            violation = service.protect_running_job(row)
+        self.assertEqual(violation['scope'], 'output')
+        self.assertEqual(JobQueue(queue_dir).rows['job']['cancel_reason'], 'disk_pressure')
+
     @unittest.skipUnless(hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'),
                          'Linux pidfd support required')
     def test_preflight_then_automatic_cancellation_of_real_job(self):
-        state, output = self.root / 'state', self.root / 'output'
-        commit, registry = pinned_application(self.root, state, FIXTURE)
-        queue_dir = self.seed(state, commit, output=output)
+        state, boundary = self.root / 'state', self.root / 'output'
+        output = boundary / 'qualification'
+        code = FIXTURE.replace('root = args.output.resolve()', 'root = args.output.resolve() / "qualification"')
+        commit, registry = pinned_application(self.root, state, code)
+        queue_dir = self.seed(state, commit, output=boundary)
         fixture_runtime(self.root, state / 'runs/job')
         args = SimpleNamespace(state_dir=state, config=None, environment=None,
                                repositories=registry, check_interval_s=0.05, report_interval_s=0.1,
@@ -160,7 +197,7 @@ class DiskTests(unittest.TestCase):
         execution_path = state / 'runs/job/execution.json'
 
         def fake_preflight(path):
-            return FULL if Path(path) == output else HEALTHY
+            return FULL if Path(path) == boundary else HEALTHY
 
         # No process starts, and the same job can be retried after cleanup.
         with patch('hermine.orchestrator.resources.os.statvfs', side_effect=fake_preflight):

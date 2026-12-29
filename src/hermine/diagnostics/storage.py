@@ -2,7 +2,6 @@
 
 import os
 import subprocess
-import time
 from pathlib import Path
 
 from hermine.common.filesystems import statvfs_usage
@@ -49,9 +48,8 @@ def disk_usage():
     return disks
 
 
-def directory_usage(path, *, include_apparent=True):
+def directory_usage(path):
     """Measure directory size without crossing filesystem boundaries."""
-    start = time.monotonic()
 
     try:
         path = Path(path).resolve(strict=True)
@@ -73,21 +71,14 @@ def directory_usage(path, *, include_apparent=True):
                 allocated, volume["total_bytes"]
             ),
         }
-        if include_apparent:
-            result["apparent_bytes"] = int(run_command(
-                "du", "-s", "-x", "-B1", "--apparent-size",
-                "--", str(path)
-            ).split(maxsplit=1)[0])
 
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         result = {"error": type(exc).__name__}
 
-    result["duration_s"] = round(time.monotonic() - start, 3)
-
     return result
 
 
-def collect_storage(directories=None, *, include_apparent=True):
+def collect_storage(directories=None):
     """Collect filesystem and optional directory statistics."""
     try:
         disks = disk_usage()
@@ -97,7 +88,7 @@ def collect_storage(directories=None, *, include_apparent=True):
     return {
         "filesystems": disks,
         "directories": {
-            label: directory_usage(path, include_apparent=include_apparent)
+            label: directory_usage(path)
             for label, path in (directories or {}).items()
         },
     }

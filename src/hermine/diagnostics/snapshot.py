@@ -13,7 +13,7 @@ def collect_snapshot(directories=None, sample_seconds=5):
     resources = collect_resources(sample_seconds)
     # The formatted report only shows allocated size. Do not traverse
     # large artifact trees twice just to compute an unused apparent size.
-    storage = collect_storage(directories, include_apparent=False)
+    storage = collect_storage(directories)
     return {
         "Measured at (UTC)": started,
         **format_report(resources, storage),

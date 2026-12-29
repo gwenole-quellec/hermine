@@ -1,1 +1,1 @@
-"""Job admission, execution and reporting."""
+"""HERMINE orchestration: job admission, execution and reporting."""

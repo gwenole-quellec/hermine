@@ -1,10 +1,8 @@
 """Discover and snapshot submitted experiment plans. No job execution."""
 
-import base64
 import hashlib
 from http.client import HTTPException
 import json
-import math
 import os
 import re
 import shutil
@@ -12,22 +10,19 @@ import stat
 import tempfile
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urljoin, urlsplit
-from urllib.request import Request, build_opener
-from xml.etree import ElementTree as ET
+from urllib.parse import quote
 
+from hermine.common.configuration import MAX_JSON_BYTES, json_object as parse_json_object
 from hermine.common.state import sync_directory, utc_now, write_json_atomic
 from hermine.common.validation import valid_git_ref, valid_id
-from hermine.common.webdav import WebDAVError, _NoRedirect, _remote_folder, publish_files
+from hermine.common.webdav import (MAX_LIST_BYTES, WebDAVClient, WebDAVError, parse_listing,
+                                   propfind_body, publish_files, read_bounded)
 
 
-MAX_JSON_BYTES = 1024 * 1024
-MAX_LIST_BYTES = 8 * 1024 * 1024
 MAX_CAMPAIGNS = 32
 FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.json")
-RESERVED = {"job.json", "status.json", "progress.json", "results.json", "receipt.json", "cancel.json",
+RESERVED = {"job.json", "status.json", "progress.json", "results.json", "errors.json", "receipt.json", "cancel.json",
             "remove-request.json", "remove-report.json", "remove.json"}
-DAV = "{DAV:}"
 
 
 class InvalidJob(ValueError):
@@ -35,31 +30,7 @@ class InvalidJob(ValueError):
 
 
 def json_object(data):
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise InvalidJob("Duplicate JSON key")
-            result[key] = value
-        return result
-
-    def bad_constant(_):
-        raise InvalidJob("Non-finite JSON value")
-
-    def finite_float(value):
-        result = float(value)
-        if not math.isfinite(result):
-            raise InvalidJob("Non-finite JSON value")
-        return result
-
-    try:
-        value = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique,
-                           parse_constant=bad_constant, parse_float=finite_float)
-    except (ValueError, UnicodeError, RecursionError):
-        raise InvalidJob("Invalid JSON") from None
-    if not isinstance(value, dict):
-        raise InvalidJob("Expected a JSON object")
-    return value
+    return parse_json_object(data, error=InvalidJob)
 
 
 def manifest(data):
@@ -81,35 +52,22 @@ def manifest(data):
     return job
 
 
-class JobInbox:
+class JobInbox(WebDAVClient):
     """Read direct job collections from an existing private WebDAV folder."""
 
     def __init__(self, config, timeout_s=20.):
-        if not math.isfinite(timeout_s) or timeout_s <= 0:
-            raise ValueError("Invalid network timeout")
+        super().__init__(config, config["report_root"], timeout_s)
         self.config = dict(config)
-        self.base = _remote_folder(config["url"], config["report_root"])
-        self.timeout_s = timeout_s
-        token = base64.b64encode(
-            f'{config["username"]}:{config["password"]}'.encode("utf-8")
-        ).decode("ascii")
-        self.auth = "Basic " + token
-        self.opener = build_opener(_NoRedirect())
 
     def _request(self, method, address, *, data=None, headers=None,
                  expected=200, limit=MAX_JSON_BYTES, missing=False):
-        req = Request(address, data=data, method=method,
-                      headers={"Authorization": self.auth, **(headers or {})})
         try:
-            with self.opener.open(req, timeout=self.timeout_s) as response:
+            with self.request(method, address, data=data, headers=headers) as response:
                 if response.status != expected:
                     raise WebDAVError(f"WebDAV {method}: unexpected HTTP status")
-                content = response.read(limit + 1)
-                if len(content) > limit:
-                    if method == "GET":
-                        raise InvalidJob("JSON exceeds size limit")
-                    raise WebDAVError("WebDAV listing exceeds size limit")
-                return content
+                if method == "GET":
+                    return read_bounded(response, limit, error=InvalidJob, message="JSON exceeds size limit")
+                return read_bounded(response, limit)
         except HTTPError as error:
             code = error.code
             error.close()
@@ -119,72 +77,14 @@ class JobInbox:
         except (URLError, OSError, HTTPException):
             raise WebDAVError(f"WebDAV {method}: connection or TLS failure") from None
 
-    @staticmethod
-    def _segments(path):
-        parts = path.strip("/").split("/") if path.strip("/") else []
-        result = [unquote(p, errors="strict") for p in parts]
-        if any(not p or p in {".", ".."} or "/" in p or "\\" in p
-               or any(ord(c) < 32 or ord(c) == 127 for c in p) for p in result):
-            raise ValueError("Invalid DAV path")
-        return result
-
     def _members(self, folder, *, etags=False):
-        properties = '<d:resourcetype/>' + ('<d:getetag/>' if etags else '')
-        body = ('<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop>'
-                + properties + '</d:prop></d:propfind>').encode()
-        raw = self._request("PROPFIND", folder, data=body,
+        raw = self._request("PROPFIND", folder, data=propfind_body(etags=etags),
                             headers={"Depth": "1", "Content-Type": "application/xml"},
                             expected=207, limit=MAX_LIST_BYTES)
-        # Reject DTD/entity declarations before parsing, including UTF-16.
-        try:
-            xml = raw.decode("utf-8-sig")
-            if "\x00" in xml or re.search(r"<!\s*(DOCTYPE|ENTITY)\b", xml, re.I):
-                raise ValueError("Unsafe XML")
-            root = ET.fromstring(xml)
-            if root.tag != DAV + "multistatus":
-                raise ValueError("Invalid multistatus")
-        except (ET.ParseError, UnicodeError, ValueError):
-            raise WebDAVError("Invalid WebDAV listing") from None
-        base = urlsplit(folder)
-        base_parts = self._segments(base.path)
-        members = {}
-        for row in root.findall(DAV + "response"):
-            href = row.findtext(DAV + "href")
-            if not href:
-                continue
-            try:
-                # Never follow an href; use it only to identify a direct child.
-                self._segments(urlsplit(href).path)
-                address = urlsplit(urljoin(folder, href))
-                if ((address.scheme, address.netloc) != (base.scheme, base.netloc)
-                        or address.query or address.fragment):
-                    continue
-                parts = self._segments(address.path)
-            except (ValueError, UnicodeError):
-                continue
-            if len(parts) != len(base_parts) + 1 or parts[:-1] != base_parts:
-                continue
-            props = [p.find(DAV + "prop") for p in row.findall(DAV + "propstat")
-                     if re.search(r"\s200(?:\s|$)", p.findtext(DAV + "status", ""))]
-            types = [p.find(DAV + "resourcetype") for p in props if p is not None
-                     and p.find(DAV + "resourcetype") is not None]
-            if not types:
-                if etags:
-                    raise WebDAVError("Incomplete WebDAV job listing")
-                continue
-            collection = any(t.find(DAV + "collection") is not None for t in types)
-            tags = {p.findtext(DAV + "getetag") for p in props if p is not None
-                    and p.find(DAV + "getetag") is not None}
-            tag = next(iter(tags)) if len(tags) == 1 else None
-            name = parts[-1]
-            record = (collection, tag)
-            if name in members and members[name] != record:
-                raise WebDAVError("Ambiguous WebDAV listing")
-            members[name] = record
-        return members
+        return parse_listing(raw, folder, require_type=etags)
 
     def list_jobs(self):
-        return sorted(name for name, (collection, _) in self._members(self.base).items()
+        return sorted(name for name, (collection, _, _) in self._members(self.base).items()
                       if collection and valid_id(name))
 
     def list_files(self, job_id):
@@ -192,7 +92,7 @@ class JobInbox:
         if not valid_id(job_id):
             raise ValueError("Invalid job ID")
         folder = self.base + quote(job_id, safe="") + "/"
-        return {name: tag for name, (collection, tag) in self._members(folder, etags=True).items()
+        return {name: tag for name, (collection, tag, _) in self._members(folder, etags=True).items()
                 if not collection}
 
     def read_json(self, job_id, name, *, etag=None):
